@@ -11,9 +11,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from sacrebleu import corpus_chrf
-
 from benchmark_text import contains_artifact, contains_repetition
+from sacrebleu import corpus_chrf
 
 
 def parse_args() -> argparse.Namespace:
@@ -37,7 +36,9 @@ def slice_key(run: dict[str, Any]) -> tuple[str, str, str, str, str]:
 def main() -> None:
     args = parse_args()
     report = json.loads(args.input.read_text())
-    grouped: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    grouped: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = defaultdict(
+        list
+    )
     missing_references = []
     for run in report.get("runs", []):
         if not run.get("referenceText"):
@@ -72,9 +73,15 @@ def main() -> None:
                 "snr": key[4],
                 "clipCount": len(runs),
                 "chrF2PlusPlus": round(chrf.score, 3),
-                "emptyOutputCount": sum(not hypothesis.strip() for hypothesis in hypotheses),
-                "artifactOutputCount": sum(contains_artifact(text) for text in hypotheses),
-                "repetitionOutputCount": sum(contains_repetition(text) for text in hypotheses),
+                "emptyOutputCount": sum(
+                    not hypothesis.strip() for hypothesis in hypotheses
+                ),
+                "artifactOutputCount": sum(
+                    contains_artifact(text) for text in hypotheses
+                ),
+                "repetitionOutputCount": sum(
+                    contains_repetition(text) for text in hypotheses
+                ),
                 "qualityDecisionCounts": dict(sorted(decisions.items())),
                 "averageRealtimeFactor": round(
                     sum(run["realtimeFactor"] for run in runs) / len(runs), 4

@@ -17,7 +17,6 @@ from array import array
 from pathlib import Path
 from typing import Any
 
-
 DATASET_REVISION = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
 BASE_URL = f"https://huggingface.co/datasets/google/fleurs/resolve/{DATASET_REVISION}"
 SAMPLE_RATE_HZ = 16_000
@@ -48,9 +47,11 @@ def download(url: str, destination: Path) -> None:
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(f"{destination.suffix}.part")
+    if not url.startswith("https://"):
+        raise ValueError(f"refusing non-HTTPS download URL: {url}")
     print(f"download {url}", flush=True)
     try:
-        with urllib.request.urlopen(url) as response, temporary.open("wb") as output:
+        with urllib.request.urlopen(url) as response, temporary.open("wb") as output:  # noqa: S310 - scheme verified above
             shutil.copyfileobj(response, output)
     except BaseException:
         temporary.unlink(missing_ok=True)
@@ -112,7 +113,11 @@ def find_audio(root: Path, filename: str) -> Path:
 def read_pcm(path: Path) -> tuple[wave._wave_params, array]:
     with wave.open(str(path), "rb") as source:
         params = source.getparams()
-        if params.nchannels != 1 or params.sampwidth != 2 or params.framerate != SAMPLE_RATE_HZ:
+        if (
+            params.nchannels != 1
+            or params.sampwidth != 2
+            or params.framerate != SAMPLE_RATE_HZ
+        ):
             raise ValueError(
                 f"{path} is not mono {SAMPLE_RATE_HZ} Hz 16-bit PCM: {params}"
             )
@@ -126,7 +131,7 @@ def ensure_pcm(source: Path, destination: Path) -> None:
         if destination.is_file():
             read_pcm(destination)
             return
-    except (ValueError, wave.Error, EOFError):
+    except ValueError, wave.Error, EOFError:
         pass
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
@@ -163,7 +168,7 @@ def write_pcm(path: Path, params: wave._wave_params, samples: array) -> None:
 def noisy_copy(source: Path, destination: Path, snr_db: float, seed: int) -> None:
     params, samples = read_pcm(source)
     signal_rms = math.sqrt(sum(float(value) ** 2 for value in samples) / len(samples))
-    generator = random.Random(seed)
+    generator = random.Random(seed)  # noqa: S311 - deterministic audio noise for benchmarks
     state = 0.0
     noise = array("f")
     for _ in samples:
@@ -191,9 +196,10 @@ def noisy_copy(source: Path, destination: Path, snr_db: float, seed: int) -> Non
 def valid_pcm(path: Path) -> bool:
     try:
         read_pcm(path)
-        return True
-    except (FileNotFoundError, ValueError, wave.Error, EOFError):
+    except FileNotFoundError, ValueError, wave.Error, EOFError:
         return False
+    else:
+        return True
 
 
 def clip_metadata(
@@ -272,7 +278,9 @@ def main() -> None:
             suffix = f"snr-{'m' if snr_db < 0 else ''}{level}"
             noisy = audio_dir / f"{base_id}-{suffix}.wav"
             if not valid_pcm(noisy):
-                noisy_copy(clean, noisy, snr_db, seed=index * 10_000 + round(snr_db * 10))
+                noisy_copy(
+                    clean, noisy, snr_db, seed=index * 10_000 + round(snr_db * 10)
+                )
             clips.append(
                 clip_metadata(
                     f"{base_id}-{suffix}",
@@ -297,7 +305,9 @@ def main() -> None:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     print(args.output)
-    print(f"{len(clips)} clips ({len(selected)} clean, {len(snr_levels)} noisy variants each)")
+    print(
+        f"{len(clips)} clips ({len(selected)} clean, {len(snr_levels)} noisy variants each)"
+    )
 
 
 if __name__ == "__main__":

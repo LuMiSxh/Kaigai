@@ -22,7 +22,6 @@ from typing import Any
 import torch
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
-
 DEFAULT_MODEL = "Helsinki-NLP/opus-mt-ja-en"
 NLLB_CODES = {"ja": "jpn_Jpan", "en": "eng_Latn"}
 
@@ -89,9 +88,7 @@ def load_translator(
     target_lang: str,
 ) -> tuple[Any, Any, dict[str, int], int]:
     started = time.perf_counter()
-    tokenizer_kwargs = (
-        {"src_lang": NLLB_CODES[source_lang]} if family == "nllb" else {}
-    )
+    tokenizer_kwargs = {"src_lang": NLLB_CODES[source_lang]} if family == "nllb" else {}
     tokenizer = AutoTokenizer.from_pretrained(model_name, **tokenizer_kwargs)
     model = AutoModelForSeq2SeqLM.from_pretrained(
         model_name,
@@ -225,9 +222,7 @@ def summarize(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if run["speaker"] == "Tsunomaki Watame"
         ]
         long = [
-            run["realtimeFactor"]
-            for run in group
-            if run["lengthProfile"] == "long"
+            run["realtimeFactor"] for run in group if run["lengthProfile"] == "long"
         ]
         multi = [
             run["realtimeFactor"]
@@ -270,9 +265,7 @@ def main() -> None:
         value.strip() for value in args.clip_filter.split(",") if value.strip()
     }
     source_runs = [
-        run
-        for run in report["runs"]
-        if not clip_filter or run["clipId"] in clip_filter
+        run for run in report["runs"] if not clip_filter or run["clipId"] in clip_filter
     ]
     if not source_runs:
         raise ValueError("clip filter selected no benchmark runs")
@@ -327,7 +320,7 @@ def main() -> None:
 
         duration_ms = run["durationMs"]
         asr_ms = run["inferenceMs"]
-        total_ms = int(round(asr_ms + mt_ms))
+        total_ms = round(asr_ms + mt_ms)
         runs.append(
             {
                 **{
