@@ -1,18 +1,22 @@
 # Benchmark findings
 
-Last updated 15 July 2026 on an Apple Silicon Mac.
+Last updated December 2026 on Apple Silicon macOS.
 
 ## Current recommendation
 
-| Use            | Model    | Backend |
-| -------------- | -------- | ------- |
-| Default        | Medium   | Core ML |
-| Faster         | Small    | Core ML |
-| Accuracy first | Large v3 | Core ML |
-| ASR reference  | Turbo v3 | Core ML |
+| Use            | Model                  | Backend | Download |
+| -------------- | ---------------------- | ------- | -------: |
+| Default        | **Medium (Q5_0)**      | Core ML |   514 MB |
+| Full precision | Medium                 | Core ML |  1.43 GB |
+| Fewer JA→EN loops | Large v2 (Q5_0)     | Core ML |  1.01 GB |
+| Accuracy first | Large v3 (Q5_0) / v3   | Core ML | 1.01 / 2.88 GB |
+| ASR reference  | Large v3 Turbo (Q5_0)  | Core ML |   547 MB |
 
 Tiny and Base are fast but produce too many subtitle-like artifacts. Turbo v3
-cannot translate to English by itself.
+variants cannot translate to English by themselves. Quantized `Q5_0` GGML files
+automatically load the matching base Core ML encoder (`ggml-<base>-encoder.mlmodelc`)
+in `whisper.cpp`, preserving Apple Neural Engine acceleration while cutting
+weight size and memory usage by ~65%.
 
 On the 15-clip, 1,610-second VTuber set, Core ML beat Metal for every stock
 model:
@@ -57,20 +61,28 @@ a regression set, not a general translation leaderboard.
 
 The proposed correction gate accepted 278 of 308 Kotoba changes and 47 of 61
 NLLB changes, including bad ones. Length, repetition and artifact checks are
-safety filters; they cannot judge translation accuracy. Accuracy mode stays
-deferred until a candidate wins on references and real stream clips.
+safety filters; they cannot judge translation accuracy.
 
-## Next model experiment
+## Next-generation model candidates (late 2026)
 
-Try a decoder-only LoRA on Whisper Medium. Keep the six-second maximum,
-independent decoding and current VAD pipeline. Compare it with stock Medium on:
+Beyond `whisper.cpp`, the open local speech-translation ecosystem shifted in
+2025–2026 toward Conformer/audio-encoder + LLM-decoder models and stronger
+translation-specialized small LLMs. None drop directly into `whisper-rs`
+without adding a second inference engine, so each needs a benchmark pass on the
+FLEURS + VTuber corpus before shipping:
 
-- clean and noisy FLEURS scores;
-- empty, repeated and artifact outputs;
-- Watame, gaming, music and multi-speaker clips;
-- median and p95 window latency.
+| Candidate | Architecture & license | Size / RAM | Why it is interesting for JA→EN | Integration cost |
+| --- | --- | --- | --- | --- |
+| **Qwen3-ASR (0.6B / 1.7B)** | Native audio + Qwen3 decoder (Apache-2.0) | ~1.5–2.5 GB (1.7B GGUF) | Strong Japanese/CJK recognition and native direct translation mode; beats stock Whisper on noisy/fast Asian speech | New GGUF/llama.cpp or MLX audio runtime |
+| **Voxtral-Mini (3B / 4B Realtime)** | Mistral native streaming audio LLM | ~2.5–4 GB | Sub-500ms streaming latency and long context window for conversational continuity | `llama.cpp` GGUF or Rust `Burn` (`voxtral-mini-realtime-rs`) |
+| **ASR + TranslateGemma (4B GGUF)** | Whisper Turbo / Qwen3-ASR → Google TranslateGemma | ~3–4 GB | Far stronger JA→EN nuance and subject-drop handling than OPUS-MT / NLLB / Qwen 0.5B | Cascaded `llama-cpp-2` / `mistral.rs` backend |
+| **ASR + PLaMo-2-Translate (GGUF)** | ASR → Preferred Networks JA⇄EN specialist | ~4–8 GB | Purpose-built for Japanese cultural/colloquial nuance and long-context consistency | Cascaded `llama.cpp` (requires Mamba/SSM support) |
+| **IBM Granite Speech / NVIDIA Canary-Qwen-2.5B** | Conformer + LLM hybrid | ~2.5–4 GB | Strong multilingual speech translation leaderboard scores | Non-GGML runtime / ONNX or custom inference |
 
-If it wins, publish full GGML, quantized GGML and any Core ML bundle separately,
-with hashes and data attribution. Keep it optional until it has seen wider use.
+### Next concrete experiments
+
+1. Benchmark **`medium-q5_0`**, **`large-v2-q5_0`**, and **`large-v3-q5_0`** with Core ML on both the FLEURS baseline and the 15-clip VTuber set to confirm latency and chrF2++ parity against FP16.
+2. Prototype **`Qwen3-ASR-1.7B`** (single-pass JA→EN) and **`Large v3 Turbo Q5_0` + `TranslateGemma-4B`** on the same corpus to see whether adding a second runtime beats Whisper Medium/Large v2 Q5_0 enough to justify the extra memory and binary size.
+3. Continue evaluating a decoder-only LoRA on Whisper Medium (`scripts/fine-tune-whisper.py`) if single-engine `whisper.cpp` stays the latency/memory winner.
 
 [Run the benchmarks](README.md) · [Documentation index](../README.md)
