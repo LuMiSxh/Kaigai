@@ -1,0 +1,64 @@
+[project]
+name = "kaigai-scripts"
+version = "0.0.0"
+requires-python = ">=3.14"
+dependencies = [
+    "pillow>=13.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "actionlint-py>=1.7.12.25",
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers"]
+pythonpath = ["scripts"]
+testpaths = ["scripts/tests"]
+
+[tool.ruff.lint]
+select = [
+    "B",
+    "C4",
+    "D",
+    "DTZ",
+    "E",
+    "F",
+    "I",
+    "N",
+    "PERF",
+    "PT",
+    "PTH",
+    "RET",
+    "RUF",
+    "S",
+    "SIM",
+    "T20",
+    "TRY",
+    "UP",
+    "W",
+]
+ignore = [
+    "D100",
+    "D101",
+    "D102",
+    "D103",
+    "D104",
+    "D107",
+    "D203", # clashes with D211
+    "D213", # clashes with D212
+    "D401",
+    "E501", # formatter owns wrapping
+    "S603", # fixed commands
+    "S607", # fixed commands
+    "T201", # CLI output
+    "TRY003", # messages
+]
+
+[tool.ruff.lint.per-file-ignores]
+"scripts/tests/*" = ["S101"] # asserts are the checks
+
+[tool.uv]
+package = false

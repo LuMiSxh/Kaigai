@@ -1,0 +1,44 @@
+[workspace]
+members = [
+    "crates/kaigai-core",
+    "crates/kaigai-app",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "2.0.0"
+authors = ["LuMiSxh"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/LuMiSxh/Kaigai"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+dirs = "6"
+futures-util = "0.3"
+hound = "3.5"
+image = { version = "0.25", default-features = false, features = ["png"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "stream", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3.27"
+tokio = { version = "1.52", features = ["rt-multi-thread", "fs", "io-util", "sync", "time"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zip = { version = "8.6", default-features = false, features = ["deflate"] }
+
+[profile.dev.package."*"]
+opt-level = 1
+
+# Smaller, faster release binary. No LTO: both "fat" and "thin" break the
+# macOS link (missing ___isPlatformVersionAtLeast) against whisper-rs-sys's
+# Objective-C/Metal glue — codegen-units/strip alone still help plenty.
+[profile.release]
+opt-level = 3
+lto = false
+codegen-units = 1
+strip = "symbols"

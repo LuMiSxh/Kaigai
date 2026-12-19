@@ -61,7 +61,9 @@ def replacement_decision(
     return True, "mechanical-gate", ratio
 
 
-def single_run_per_clip(report: dict[str, Any], label: str) -> dict[str, dict[str, Any]]:
+def single_run_per_clip(
+    report: dict[str, Any], label: str
+) -> dict[str, dict[str, Any]]:
     runs: dict[str, dict[str, Any]] = {}
     for run in report.get("runs", []):
         clip_id = run["clipId"]

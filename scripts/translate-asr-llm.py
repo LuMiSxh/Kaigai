@@ -22,7 +22,6 @@ from typing import Any
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-
 DEFAULT_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 
 
@@ -152,9 +151,7 @@ def summarize(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if run["speaker"] == "Tsunomaki Watame"
         ]
         long = [
-            run["realtimeFactor"]
-            for run in group
-            if run["lengthProfile"] == "long"
+            run["realtimeFactor"] for run in group if run["lengthProfile"] == "long"
         ]
         multi = [
             run["realtimeFactor"]
@@ -194,7 +191,9 @@ def main() -> None:
         raise ValueError("--max-new-tokens must be positive")
     if args.context_windows < 0:
         raise ValueError("--context-windows cannot be negative")
-    clip_filter = {value.strip() for value in args.clip_filter.split(",") if value.strip()}
+    clip_filter = {
+        value.strip() for value in args.clip_filter.split(",") if value.strip()
+    }
     source = json.loads(args.input.read_text())
     device = choose_device(args.device)
     tokenizer, model, mt_load_ms = load_model(args.model, device)
@@ -236,7 +235,7 @@ def main() -> None:
                 }
             )
 
-        total_ms = int(round(source_run["inferenceMs"] + mt_ms))
+        total_ms = round(source_run["inferenceMs"] + mt_ms)
         duration_ms = source_run["durationMs"]
         runs.append(
             {

@@ -1,0 +1,61 @@
+[package]
+name = "kaigai-app"
+description = "Native GPUI desktop application for Kaigai"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "kaigai"
+path = "src/main.rs"
+
+[dependencies]
+kaigai-core = { path = "../kaigai-core" }
+
+dirs = { workspace = true }
+gpui-kit = "1.0.0"
+global-hotkey = "0.11"
+image = { workspace = true }
+raw-window-handle = "0.6"
+single-instance = "0.3"
+tokio = { workspace = true }
+tracing = { workspace = true }
+tray-icon = "0.23"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSColor", "NSView", "NSWindow"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[package.metadata.packager]
+product-name = "Kaigai"
+identifier = "com.lumisxh.kaigai"
+description = "Live local subtitles for Japanese streams"
+category = "Utility"
+authors = ["LuMiSxh"]
+out-dir = "../../target/packager"
+binaries-dir = "../../target/release"
+before-packaging-command = "cargo build --release -p kaigai-app"
+resources = [
+  "../kaigai-core/resources/bin/*",
+  "../kaigai-core/resources/models/*",
+]
+icons = [
+  "icons/32x32.png",
+  "icons/128x128.png",
+  "icons/128x128@2x.png",
+  "icons/icon.icns",
+  "icons/icon.ico",
+]
+binaries = [{ path = "kaigai", main = true }]
+formats = ["app", "dmg", "nsis", "deb", "appimage"]
+
+[package.metadata.packager.macos]
+minimum-system-version = "15.0"

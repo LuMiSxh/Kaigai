@@ -4,20 +4,31 @@ All notable changes to Kaigai are documented in this file.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-19
+
 ### Added
 
-- Full-pipeline benchmark mode covering Silero VAD, adaptive finalization,
-  stabilization and caption quality decisions.
-- Automated FLEURS Japanese-to-English reference preparation, clean/noisy
-  chrF2++ scoring and a local decoder-LoRA training probe.
+- Native GPUI desktop application (`kaigai-app` + `kaigai-core` pure Rust workspace), replacing Tauri, Svelte, and Node.js.
+- System / desktop audio capture (macOS 15+ ScreenCaptureKit, Windows WASAPI loopback, Linux monitor input) for subtitling any playing audio without a stream URL or cookies.
+- Five quantized `Q5_0` Whisper GGML models (`medium-q5_0` as new default, `large-v2-q5_0`, `large-v3-q5_0`, `large-v3-turbo-q5_0`, plus `large-v2`) with shared Apple Core ML Neural Engine encoders.
+- Optional two-stage local JA→EN translation backend pairing Whisper transcription with any local OpenAI-compatible server (`TranslateGemma`, `PLaMo-2-Translate`, `Qwen3` via Ollama or `llama-server`).
+- Global hotkeys (`⌘⇧L` / `Ctrl+Shift+L` to toggle click-through, `⌘⇧K` / `Ctrl+Shift+K` to show the subtitle bar) and Win32 always-on-top / click-through support.
+- Live session transcript history with one-click copy and `.srt` / `.txt` export from the tray and Settings.
+- macOS Safari Full Disk Access diagnostics (detecting app-bundle vs terminal execution), one-click link to System Settings, native `cookies.txt` file picker, and an in-app cookie access tester.
+- Lightweight GitHub Releases update check for Kaigai in Settings and the menu-bar tray.
+- `justfile` workflows, `cargo-nextest`, `cargo-machete`, `cargo-packager`, and `uv`-managed Python tooling (`ruff`, `pytest`, `actionlint`).
+- Full-pipeline benchmark mode covering Silero VAD, adaptive finalization, stabilization and caption quality decisions, plus automated FLEURS reference preparation and chrF2++ scoring.
 
 ### Changed
 
-- Stable translation now skips rolling Whisper calls that can never be shown.
-  On the measured 45-second Watame clip this reduced inference calls from 21 to
-  9 and inference time from 24.35s to 9.30s with identical final caption text.
-- Benchmark-only Rust code and WAV dependencies are excluded from production
-  builds and shared report/path logic is no longer duplicated by entry points.
+- Overlay bar now renders with a truly transparent window backdrop, GPU-driven spring/easing animations for caption entrance/fade and hover icon HUD, persistent window bounds, and full drag/resize availability while loading or unlocked.
+- Settings window uses a native sidebar + fixed header layout, compact 2-column model picker, instant live-apply for Appearance changes, and non-blocking async sidecar version probing.
+- Updated pinned sidecars to FFmpeg 7.1 (macOS arm64) / FFmpeg 9.1 LGPL (Windows/Linux), QuickJS-NG v0.18.0, and Silero VAD v6.2.0.
+- Stable translation skips rolling Whisper calls that cannot be shown, cutting inference work by >55% on long clips.
+
+### Removed
+
+- Removed Tauri, Svelte, Node.js, pnpm, Vite, and TypeScript binding generation in favor of a pure Rust GPUI workspace.
 
 ## [1.0.0] - 2026-07-13
 

@@ -14,8 +14,7 @@ Both kinds of checks matter.
 ## 1. Prepare the release
 
 - [ ] Choose the version and whether it is a prerelease.
-- [ ] Set the same version in `package.json`,
-      `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
+- [ ] Set the workspace version in root `Cargo.toml`.
 - [ ] Turn the matching `CHANGELOG.md` section from `Unreleased` into a dated
       release entry.
 - [ ] Read the root README as a new user. Package names, model advice, platform
@@ -28,21 +27,10 @@ Both kinds of checks matter.
 ## 2. Run the normal checks
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm format:check
-pnpm check
-pnpm lint
-pnpm test
-pnpm build
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings
-pnpm test:rust
-pnpm bindings
-git diff --exit-code -- src/types/bindings.ts
+just check
 ```
 
-- [ ] All commands pass from a clean checkout.
-- [ ] Regenerating bindings leaves no diff.
+- [ ] `just check` passes from a clean checkout (`cargo fmt`, `clippy -D warnings`, `cargo nextest`, `cargo machete`, `ruff`, `actionlint`, `pytest`).
 - [ ] The release commit contains no benchmark audio, local model files,
       generated reports, credentials or cookie files.
 
@@ -69,12 +57,12 @@ latency. That is why `Stable` is the default.
 Run the release model slice:
 
 ```sh
-pnpm bench:prepare
-KAIGAI_BENCH_MODELS=small,medium,large-v3 \
+just bench-prepare
+KAIGAI_BENCH_MODELS=small,medium-q5_0,medium,large-v2-q5_0,large-v3-q5_0 \
 KAIGAI_BENCH_TASKS=translate \
 KAIGAI_BENCH_BACKENDS=coreml \
 KAIGAI_BENCH_OUTPUT=benchmarks/results/release-coreml-translate.json \
-pnpm bench:models
+just bench-corpus
 ```
 
 Review all clips, then check these slices separately:
@@ -102,14 +90,13 @@ they satisfy their documented quality and latency criteria.
 
 ## 4. Smoke-test the packaged app
 
-Builds run differently from `pnpm tauri dev`. Test the package a user will
-actually download.
+Builds run differently from `just run`. Test the package produced by `just package`.
 
 ### macOS / Apple Silicon
 
-- [ ] Install the DMG on a macOS 12-or-newer machine.
+- [ ] Install the DMG on a macOS 15-or-newer Apple Silicon machine.
 - [ ] Complete onboarding from a fresh app data directory.
-- [ ] Download Medium and its Core ML data; verify checksum errors fail safely.
+- [ ] Download Medium (Q5_0) and its Core ML data; verify checksum errors fail safely.
 - [ ] Install managed yt-dlp and resolve a public YouTube livestream.
 - [ ] Start, stop and restart a subtitle session.
 - [ ] Confirm the overlay moves, resizes, stays on top and supports
@@ -124,12 +111,11 @@ actually download.
 
 ### Windows / x86-64
 
-- [ ] Install the MSI on a clean x86-64 Windows machine.
+- [ ] Install the NSIS installer (`-setup.exe`) on a clean x86-64 Windows machine.
 - [ ] Repeat the onboarding, model, yt-dlp, stream, overlay and shutdown checks
       above.
 - [ ] Confirm ffmpeg and QuickJS sidecars launch without PATH changes.
-- [ ] Confirm the frameless transparent always-on-top window and click-through
-      behavior work with WebView2.
+- [ ] Confirm the frameless transparent always-on-top GPUI window works as expected.
 - [ ] Record the Windows version and hardware used.
 
 Until every Windows item is checked, call the Windows package **available but
@@ -155,13 +141,13 @@ The `publish` GitHub Actions workflow is started manually.
 
 - [ ] Push the release commit.
 - [ ] Run `.github/workflows/publish.yml` with a `v<version>` tag that
-      exactly matches all three version files.
+      exactly matches the workspace version in `Cargo.toml`.
 - [ ] Select the prerelease flag correctly.
 - [ ] Wait for macOS, Windows and Linux jobs; one successful target must not
       hide a failed target.
 - [ ] Review the draft release title and the notes extracted from
       `CHANGELOG.md`.
-- [ ] Confirm the expected DMG, MSI, AppImage and DEB assets are present.
+- [ ] Confirm the expected DMG, NSIS (`-setup.exe`), AppImage and DEB assets are present.
 - [ ] Put the Windows/Linux testing warning near the top of the release notes.
 - [ ] Download and open the macOS asset from the draft itself before publishing.
 - [ ] Publish the draft only after the artifact and quality checks are complete.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 
-
 STRONG_ARTIFACTS = (
     "thank you for watching",
     "thanks for watching",

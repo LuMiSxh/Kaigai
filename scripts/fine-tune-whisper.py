@@ -33,7 +33,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--train-manifest", required=True, type=Path)
     parser.add_argument("--eval-manifest", required=True, type=Path)
-    parser.add_argument("--output", type=Path, default=Path("training/whisper-medium-ja-en-lora"))
+    parser.add_argument(
+        "--output", type=Path, default=Path("training/whisper-medium-ja-en-lora")
+    )
     parser.add_argument("--base-model", default="openai/whisper-medium")
     parser.add_argument("--max-steps", type=int, default=100)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
@@ -53,9 +55,11 @@ class ManifestDataset(Dataset[dict[str, Any]]):
         self.processor = processor
 
     def __len__(self) -> int:
+        """Return the number of labeled audio items."""
         return len(self.items)
 
     def __getitem__(self, index: int) -> dict[str, Any]:
+        """Load and featurize one audio/reference pair."""
         item = self.items[index]
         audio, sample_rate = soundfile.read(item["audioPath"], dtype="float32")
         if sample_rate != 16_000 or audio.ndim != 1:

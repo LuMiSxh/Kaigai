@@ -1,0 +1,54 @@
+[package]
+name = "kaigai-core"
+description = "Core audio capture, VAD, Whisper inference, model management, and runtime services for Kaigai"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+benchmark = ["dep:hound"]
+
+[build-dependencies]
+sha2 = { workspace = true }
+ureq = { version = "3.3.0", default-features = false, features = ["rustls"] }
+zip = { workspace = true }
+
+[dependencies]
+dirs = { workspace = true }
+futures-util = { workspace = true }
+hound = { workspace = true, optional = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-appender = { workspace = true }
+tracing-subscriber = { workspace = true }
+zip = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+screencapturekit = { version = "12.0", features = ["macos_15_0"] }
+whisper-rs = { version = "0.16", features = ["metal", "coreml"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+cpal = "0.18"
+whisper-rs = "0.16"
+
+[dev-dependencies]
+criterion = "0.8"
+
+[[bench]]
+name = "translation_corpus"
+harness = false
+required-features = ["benchmark"]
+
+[[example]]
+name = "bench_corpus"
+required-features = ["benchmark"]
