@@ -23,7 +23,7 @@ Paste a YouTube link into Kaigai and use its floating subtitle bar as an always-
 Kaigai captures livestream audio, detects speech, transcribes and translates it locally with Whisper, and renders readable captions in a native GPUI overlay without opening another video player. Speech recognition, translation, voice detection, and caption filtering run locally; the network is used only for the stream and required downloads.
 
 ```text
-stream URL → yt-dlp → ffmpeg → Silero VAD → Whisper → quality filter → GPUI overlay
+stream URL (yt-dlp → ffmpeg) OR system audio → Silero VAD → Whisper (+ optional local LLM) → quality filter → GPUI overlay
 ```
 
 > [!WARNING]
@@ -33,8 +33,11 @@ stream URL → yt-dlp → ffmpeg → Silero VAD → Whisper → quality filter �
 
 - **Native GPUI desktop app:** Pure Rust UI powered by `gpui-kit` — no WebView, no Node.js runtime, instant startup, low memory footprint.
 - **Local processing:** Stream audio is not uploaded to a transcription or translation API.
-- **Floating overlay:** Move and resize the always-on-top subtitle bar, toggle click-through mode from the overlay or menu-bar tray, and paste stream URLs in one click.
-- **Quick tray controls:** Switch click-through, always-on-top, output mode, language, or stop a session straight from the menu bar / system tray, with full configuration in Settings.
+- **Floating overlay:** Move and resize the always-on-top subtitle bar at any time (including while loading or live), hover for icon controls, toggle click-through via **⌘⇧L** / **Ctrl+Shift+L** or the tray, and paste stream URLs in one click.
+- **System audio capture:** Subtitle any playing desktop audio (Twitch, Discord, NicoNico, local video) with one click via macOS ScreenCaptureKit or Windows WASAPI loopback — no URL or browser cookies needed.
+- **Two-stage local JA→EN translation:** Optionally pair fast Whisper transcription (including `Large v3 Turbo Q5_0`) with a local OpenAI-compatible translation model (`TranslateGemma`, `PLaMo-2-Translate`, `Qwen3` via Ollama or `llama-server`).
+- **Transcript copy & export:** Copy the latest caption from the overlay or tray, or export the full session transcript to `.srt` or `.txt`.
+- **Quick tray controls:** Switch click-through, always-on-top, output mode, language, capture system audio, export transcripts, check for Kaigai updates, or stop a session straight from the menu bar / system tray.
 - **Stable and Live captions:** Choose calmer finalized lines or lower-latency rolling drafts.
 - **Adaptive speech detection:** Natural pause detection (Silero VAD v6.2) and quality filters reduce repetition loops and common false captions.
 - **Quantized & Neural Engine models:** Supports 5-bit quantized GGML models (`Q5_0`) with shared Apple Core ML encoders for fast Neural Engine inference at ~1/3 the disk and RAM footprint.
@@ -57,9 +60,9 @@ The first launch downloads a Whisper model and prepares yt-dlp. Model downloads 
 
 1. Open Kaigai and choose a speech model. **Medium (Q5_0)** (~514 MB) with Core ML Neural Engine acceleration is the recommended balance on Apple Silicon.
 2. Let Kaigai manage yt-dlp unless you already maintain a system installation.
-3. Paste a YouTube URL into the floating bar and press **Enter**.
-4. Move and resize the overlay over the video, then click **Lock** (or toggle **Click-Through** in the tray) to pass clicks through to the player.
-5. Use the menu-bar or tray icon for quick toggles, settings, logs, and session controls. Press **Esc** to stop an active session (or quit when idle).
+3. Paste a YouTube URL into the floating bar and press **Enter**, or click the **System Audio** waveform icon to subtitle any playing desktop audio directly.
+4. Move and resize the overlay over the video, hover for icon controls, and click the **Lock** icon (or press **⌘⇧L** / **Ctrl+Shift+L**) to toggle click-through mode.
+5. Use the menu-bar or tray icon for quick toggles, transcript export (`.srt`/`.txt`), settings, logs, and session controls. Press **Esc** to stop an active session (or quit when idle).
 
 Restricted streams can be configured under **Settings → Access** before starting a session. On macOS, **Firefox**, **Chrome**, and **`cookies.txt`** work without Full Disk Access; **Safari** requires granting Full Disk Access in System Settings (Kaigai checks and links directly to that pane).
 
