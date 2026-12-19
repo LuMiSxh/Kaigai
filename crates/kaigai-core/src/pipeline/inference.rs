@@ -1,8 +1,11 @@
-use std::time::Instant;
+use std::{sync::Mutex, time::Instant};
 
 use tokio::sync::broadcast;
 
-use crate::events::{AppEvent, MetricsSnapshot};
+use crate::{
+    events::{AppEvent, MetricsSnapshot},
+    transcript::TranscriptLog,
+};
 
 use super::{
     Signals,
@@ -10,8 +13,16 @@ use super::{
     quality::CaptionQualityGate,
     queue::{ChunkQueue, QueuedWindow},
     stabilizer::{Stabilizer, squash},
+    translator::LocalTranslator,
     whisper::{WhisperEngine, WhisperSegment},
 };
+
+pub(super) struct InferenceStage {
+    pub(super) whisper: Option<WhisperEngine>,
+    pub(super) translator: Option<LocalTranslator>,
+    pub(super) stabilizer: Stabilizer,
+    pub(super) quality_gate: CaptionQualityGate,
+}
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -21,12 +32,11 @@ use super::{
 )]
 pub(super) fn process(
     events: &broadcast::Sender<AppEvent>,
-    whisper: &mut Option<WhisperEngine>,
+    stage: &mut InferenceStage,
+    transcript: &Mutex<TranscriptLog>,
     queued: QueuedWindow,
     queue: &ChunkQueue,
     signals: &Signals,
-    stabilizer: &mut Stabilizer,
-    quality_gate: &mut CaptionQualityGate,
 ) -> Result<(), String> {
     let window = queued.window;
     let chunk_ms = samples_to_ms(window.samples.len());
@@ -34,7 +44,7 @@ pub(super) fn process(
     let queue_delay_ms = queued.queued_at.elapsed().as_millis() as u64;
     let capture_lag_ms = signals.capture_lag_ms(window.start_sample + window.samples.len());
 
-    let Some(engine) = whisper else {
+    let Some(engine) = &mut stage.whisper else {
         let _ = events.send(AppEvent::Metrics(MetricsSnapshot {
             audio_ms,
             chunk_ms,
@@ -79,7 +89,7 @@ pub(super) fn process(
     }));
 
     let text = join_unique_segments(&segments);
-    let quality = quality_gate.evaluate_inference_text(
+    let quality = stage.quality_gate.evaluate_inference_text(
         &text,
         window.final_window,
         window.speech_ms,
@@ -97,16 +107,26 @@ pub(super) fn process(
     }
 
     if window.final_window {
-        let final_text = stabilizer.finalize(&text);
+        let mut final_text = stage.stabilizer.finalize(&text);
         if final_text.is_empty() {
             return Ok(());
+        }
+        if let Some(local_translator) = stage.translator.as_mut() {
+            final_text = local_translator.translate(&final_text);
+            if final_text.is_empty() {
+                return Ok(());
+            }
         }
         let start_ms =
             audio_ms.saturating_add(segments.first().map_or(0, |segment| segment.start_ms));
         let end_ms =
             audio_ms.saturating_add(segments.last().map_or(chunk_ms, |segment| segment.end_ms));
         tracing::debug!(text = %final_text, start_ms, end_ms, "final caption");
-        quality_gate.accept_final();
+        stage.quality_gate.accept_final();
+        transcript
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(start_ms, end_ms, final_text.clone());
         let _ = events.send(AppEvent::Subtitle {
             start_ms,
             end_ms,
@@ -114,9 +134,10 @@ pub(super) fn process(
             inference_ms,
         });
     } else {
-        let hypothesis = stabilizer.update(&text);
-        let partial_quality =
-            quality_gate.evaluate_partial(&hypothesis.stable, &hypothesis.unstable);
+        let hypothesis = stage.stabilizer.update(&text);
+        let partial_quality = stage
+            .quality_gate
+            .evaluate_partial(&hypothesis.stable, &hypothesis.unstable);
         if !partial_quality.allow {
             tracing::debug!(
                 reason = partial_quality.reason,
@@ -129,7 +150,7 @@ pub(super) fn process(
         let _ = events.send(AppEvent::Partial {
             stable_text: hypothesis.stable,
             unstable_text: hypothesis.unstable,
-            revision: stabilizer.revision(),
+            revision: stage.stabilizer.revision(),
         });
     }
     Ok(())

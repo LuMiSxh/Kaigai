@@ -185,7 +185,7 @@ impl WhisperEngine {
         Ok(Some(Self {
             state,
             language: settings.source_language.clone(),
-            translate: settings.task == "translate",
+            translate: settings.task == "translate" && settings.translation_backend != "local_llm",
             cancel,
         }))
     }

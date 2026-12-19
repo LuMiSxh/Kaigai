@@ -12,5 +12,7 @@ pub mod runtime;
 pub mod settings;
 pub mod tools;
 pub mod tracing_setup;
+pub mod transcript;
+pub mod updates;
 
 pub use runtime::AppServices;

@@ -30,6 +30,13 @@ pub struct AppSettings {
     pub inference_backend: String,
     pub source_language: String,
     pub task: String,
+    /// `"whisper"` uses Whisper's built-in translation head; `"local_llm"`
+    /// transcribes in the source language and translates finalized captions
+    /// through a local OpenAI-compatible server (e.g. `TranslateGemma`,
+    /// `PLaMo-2-Translate`, `Qwen3` via `ollama` or `llama-server`).
+    pub translation_backend: String,
+    pub llm_endpoint: String,
+    pub llm_model: String,
     /// "stable" waits for final utterance boundaries before rendering
     /// translation; "live" also renders rolling partials for lower latency.
     pub caption_mode: String,
@@ -82,6 +89,9 @@ impl Default for AppSettings {
             .into(),
             source_language: "ja".into(),
             task: "translate".into(),
+            translation_backend: "whisper".into(),
+            llm_endpoint: "http://127.0.0.1:11434/v1".into(),
+            llm_model: "translategemma:4b".into(),
             caption_mode: "stable".into(),
             chunk_mode: "adaptive".into(),
             vad_sensitivity: "balanced".into(),
@@ -288,6 +298,11 @@ pub fn validate(settings: &AppSettings) -> Result<(), String> {
         "source language",
     )?;
     choice(&settings.task, &["translate", "transcribe"], "task")?;
+    choice(
+        &settings.translation_backend,
+        &["whisper", "local_llm"],
+        "translation backend",
+    )?;
     choice(&settings.caption_mode, &["stable", "live"], "caption mode")?;
     choice(&settings.chunk_mode, &["adaptive", "fixed"], "chunk mode")?;
     choice(

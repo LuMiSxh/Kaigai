@@ -16,9 +16,11 @@ use crate::{
     events::{AppEvent, SessionStatus},
     models::{self, ModelInfo},
     paths::AppPaths,
-    pipeline::{self, PipelineError},
+    pipeline::{self, AudioSource, PipelineError, translator},
     settings::{self, AppSettings},
     tools::{self, Tool, ToolStatus},
+    transcript::{TranscriptEntry, TranscriptLog},
+    updates::{self, AppUpdateInfo},
 };
 
 const EVENT_CAPACITY: usize = 256;
@@ -54,6 +56,7 @@ struct Inner {
     paths: AppPaths,
     settings: Mutex<AppSettings>,
     session: Mutex<SessionState>,
+    transcript: Arc<Mutex<TranscriptLog>>,
     model_download: Mutex<Option<Arc<AtomicBool>>>,
     tool_download: Mutex<Option<Arc<AtomicBool>>>,
     events: broadcast::Sender<AppEvent>,
@@ -82,6 +85,7 @@ impl AppServices {
                 paths,
                 settings: Mutex::new(current_settings),
                 session: Mutex::new(SessionState::default()),
+                transcript: Arc::new(Mutex::new(TranscriptLog::new())),
                 model_download: Mutex::new(None),
                 tool_download: Mutex::new(None),
                 events,
@@ -144,12 +148,25 @@ impl AppServices {
         if stream_url.is_empty() {
             return Err("stream URL cannot be empty".into());
         }
+        self.start_source_session(AudioSource::StreamUrl(stream_url))
+    }
 
+    /// Start a live transcription/translation session capturing desktop / system audio.
+    ///
+    /// # Errors
+    /// Returns an error if a session is already active.
+    pub fn start_system_audio_session(&self) -> Result<(), String> {
+        self.start_source_session(AudioSource::SystemAudio)
+    }
+
+    fn start_source_session(&self, source: AudioSource) -> Result<(), String> {
         let settings = self.settings();
         tracing::info!(
             cookie_mode = %settings.cookie_mode,
             browser = %settings.browser,
             model = %settings.model,
+            translation_backend = %settings.translation_backend,
+            system_audio = matches!(source, AudioSource::SystemAudio),
             "starting stream session"
         );
 
@@ -161,30 +178,78 @@ impl AppServices {
             }
             session.generation = session.generation.wrapping_add(1);
             session.status = SessionStatus::Starting;
-            session.stream_url = Some(stream_url.clone());
+            session.stream_url = match &source {
+                AudioSource::StreamUrl(url) => Some(url.clone()),
+                AudioSource::SystemAudio => None,
+            };
             session.cancel = Some(cancel.clone());
             session.generation
         };
+        self.inner
+            .transcript
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         let _ = self
             .inner
             .events
             .send(AppEvent::SessionState(SessionStatus::Starting));
 
         let services = self.clone();
+        let transcript = self.inner.transcript.clone();
         let worker = std::thread::spawn(move || {
             let status_services = services.clone();
             let result = pipeline::run(
                 &services.inner.paths,
                 &services.inner.events,
-                &stream_url,
+                &source,
                 &settings,
                 cancel.clone(),
+                &transcript,
                 move |status| status_services.set_session_status(generation, status),
             );
             services.finish_session(generation, &cancel, result);
         });
         self.lock_session().worker = Some(worker);
         Ok(())
+    }
+
+    /// Snapshot of finalized subtitle entries from the active or most recent session.
+    #[must_use]
+    pub fn transcript_entries(&self) -> Vec<TranscriptEntry> {
+        self.inner
+            .transcript
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries()
+            .to_vec()
+    }
+
+    /// Most recently finalized caption text, if any.
+    #[must_use]
+    pub fn last_caption(&self) -> Option<String> {
+        self.inner
+            .transcript
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_text()
+            .map(str::to_owned)
+    }
+
+    /// Check GitHub Releases for a newer version of Kaigai.
+    ///
+    /// # Errors
+    /// Returns an error if the network request or release parsing fails.
+    pub async fn check_app_update(&self) -> Result<Option<AppUpdateInfo>, String> {
+        updates::check_latest_release().await
+    }
+
+    /// Probe the configured local LLM translation endpoint.
+    ///
+    /// # Errors
+    /// Returns an actionable error if the endpoint is unreachable or rejects the model.
+    pub async fn test_local_llm(&self, endpoint: &str, model: &str) -> Result<String, String> {
+        translator::test_connection(endpoint, model).await
     }
 
     /// Request graceful cancellation of the active session.

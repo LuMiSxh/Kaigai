@@ -34,9 +34,11 @@ tracing-subscriber = { workspace = true }
 zip = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+screencapturekit = { version = "12.0", features = ["macos_15_0"] }
 whisper-rs = { version = "0.16", features = ["metal", "coreml"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+cpal = "0.18"
 whisper-rs = "0.16"
 
 [dev-dependencies]

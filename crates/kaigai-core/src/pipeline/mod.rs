@@ -4,8 +4,9 @@ use std::{
     fmt,
     io::Read,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError},
     },
     thread,
     time::{Duration, Instant},
@@ -17,25 +18,32 @@ use crate::{
     events::{AppEvent, SessionStatus},
     paths::AppPaths,
     settings::AppSettings,
+    transcript::TranscriptLog,
 };
 
 use self::{
     audio_window::{AudioWindow, RollingWindow, SAMPLE_RATE, decode_pcm_into, samples_to_ms},
-    inference::process,
+    capture::SystemAudioCapture,
+    inference::{InferenceStage, process},
     media::MediaProcess,
     quality::CaptionQualityGate,
     queue::{ChunkQueue, Recv},
     stabilizer::Stabilizer,
+    translator::LocalTranslator,
     vad::SpeechDetector,
     whisper::WhisperEngine,
 };
 
+pub use self::capture::AudioSource;
+
 pub mod audio_window;
+pub mod capture;
 pub mod inference;
 mod media;
 pub mod quality;
 mod queue;
 pub mod stabilizer;
+pub mod translator;
 pub mod vad;
 pub mod whisper;
 
@@ -116,16 +124,31 @@ impl Signals {
     }
 }
 
+enum ActiveInput {
+    Media(MediaProcess),
+    SystemAudio(SystemAudioCapture),
+}
+
+enum SampleFeed {
+    FfmpegPcm(std::process::ChildStdout),
+    LiveSamples(Receiver<Vec<f32>>),
+}
+
 /// Run a live capture + inference session until `cancel` is set or the stream ends.
 ///
 /// # Errors
 /// Returns a [`PipelineError`] when stream resolution, decoding, VAD, or Whisper fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "orchestrates startup, worker threads, inference loop, and teardown cleanly"
+)]
 pub fn run<F>(
     paths: &AppPaths,
     events: &broadcast::Sender<AppEvent>,
-    stream_url: &str,
+    source: &AudioSource,
     settings: &AppSettings,
     cancel: Arc<AtomicBool>,
+    transcript: &Mutex<TranscriptLog>,
     mut on_status: F,
 ) -> Result<(), PipelineError>
 where
@@ -134,17 +157,34 @@ where
     tracing::debug!(
         chunk_mode = %settings.chunk_mode,
         model_configured = !settings.model_path.trim().is_empty(),
+        system_audio = matches!(source, AudioSource::SystemAudio),
         "initializing media pipeline"
     );
-    let (mut media_process, pcm) = MediaProcess::spawn(paths, events, stream_url, settings)?;
+    let (active_input, feed) = match source {
+        AudioSource::StreamUrl(stream_url) => {
+            let (media_process, pcm) = MediaProcess::spawn(paths, events, stream_url, settings)?;
+            (
+                ActiveInput::Media(media_process),
+                SampleFeed::FfmpegPcm(pcm),
+            )
+        }
+        AudioSource::SystemAudio => {
+            let (capture, rx) = SystemAudioCapture::start().map_err(PipelineError::Other)?;
+            (
+                ActiveInput::SystemAudio(capture),
+                SampleFeed::LiveSamples(rx),
+            )
+        }
+    };
     if !settings.model_path.trim().is_empty() {
         on_status(SessionStatus::Loading);
     }
-    let mut whisper =
-        WhisperEngine::load(settings, cancel.clone()).map_err(PipelineError::Other)?;
+    let whisper = WhisperEngine::load(settings, cancel.clone()).map_err(PipelineError::Other)?;
+    let translator = LocalTranslator::from_settings(settings).map_err(PipelineError::Other)?;
     let speech_detector = SpeechDetector::load(paths, settings).map_err(PipelineError::Other)?;
     tracing::info!(
         whisper_enabled = whisper.is_some(),
+        local_translator_enabled = translator.is_some(),
         vad = "silero-v6.2.0",
         vad_sensitivity = %settings.vad_sensitivity,
         "media pipeline is receiving PCM"
@@ -161,9 +201,9 @@ where
         let settings = settings.clone();
         let mut on_status = on_status.clone();
         move || {
-            read_pcm(
+            read_samples(
                 &events,
-                pcm,
+                feed,
                 &settings,
                 &signals,
                 &queue,
@@ -180,23 +220,21 @@ where
     });
 
     let mut result = Ok(());
-    let mut stabilizer = Stabilizer::new(settings);
-    let mut quality_gate = CaptionQualityGate::new(settings);
+    let mut stage = InferenceStage {
+        whisper,
+        translator,
+        stabilizer: Stabilizer::new(settings),
+        quality_gate: CaptionQualityGate::new(settings),
+    };
     loop {
         if signals.stop_requested() {
             break;
         }
         match queue.recv_timeout(RECV_POLL) {
             Recv::Window(queued) => {
-                if let Err(error) = process(
-                    events,
-                    &mut whisper,
-                    queued,
-                    &queue,
-                    &signals,
-                    &mut stabilizer,
-                    &mut quality_gate,
-                ) {
+                if let Err(error) =
+                    process(events, &mut stage, transcript, queued, &queue, &signals)
+                {
                     result = Err(PipelineError::Other(error));
                     signals.abort.store(true, Ordering::Relaxed);
                     break;
@@ -209,7 +247,16 @@ where
 
     signals.abort.store(true, Ordering::Relaxed);
     queue.close();
-    media_process.stop();
+    let media_exit = match active_input {
+        ActiveInput::Media(mut media_process) => {
+            media_process.stop();
+            Some(media_process)
+        }
+        ActiveInput::SystemAudio(capture) => {
+            capture.stop();
+            None
+        }
+    };
     let read_result = reader
         .join()
         .unwrap_or_else(|_| Err("PCM reader thread panicked".into()))
@@ -221,30 +268,93 @@ where
     }
     result?;
     read_result?;
-    media_process.verify_exit()
+    match media_exit {
+        Some(mut media_process) => media_process.verify_exit(),
+        None => Ok(()),
+    }
 }
 
-fn read_pcm<F: FnMut(SessionStatus)>(
+fn read_samples<F: FnMut(SessionStatus)>(
     events: &broadcast::Sender<AppEvent>,
-    pcm: impl Read,
+    feed: SampleFeed,
     settings: &AppSettings,
     signals: &Signals,
     queue: &ChunkQueue,
     speech_detector: SpeechDetector,
     on_status: &mut F,
 ) -> Result<(), String> {
-    let result = read_pcm_until_finished(
-        events,
-        pcm,
-        settings,
-        signals,
-        queue,
-        speech_detector,
-        on_status,
-    );
+    let result = match feed {
+        SampleFeed::FfmpegPcm(pcm) => read_pcm_until_finished(
+            events,
+            pcm,
+            settings,
+            signals,
+            queue,
+            speech_detector,
+            on_status,
+        ),
+        SampleFeed::LiveSamples(rx) => read_channel_until_finished(
+            events,
+            &rx,
+            settings,
+            signals,
+            queue,
+            speech_detector,
+            on_status,
+        ),
+    };
     signals.finished.store(true, Ordering::Relaxed);
     queue.close();
     result
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "u128 -> u64 millis is safe up to ~584M years of capture"
+)]
+fn read_channel_until_finished<F: FnMut(SessionStatus)>(
+    events: &broadcast::Sender<AppEvent>,
+    rx: &Receiver<Vec<f32>>,
+    settings: &AppSettings,
+    signals: &Signals,
+    queue: &ChunkQueue,
+    mut speech_detector: SpeechDetector,
+    on_status: &mut F,
+) -> Result<(), String> {
+    let mut windows = RollingWindow::new(settings);
+    let mut running = false;
+    let mut last_read = Instant::now();
+
+    loop {
+        if signals.stop_requested() {
+            break;
+        }
+        let samples = match rx.recv_timeout(RECV_POLL) {
+            Ok(samples) => samples,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        if samples.is_empty() {
+            continue;
+        }
+        let pcm_gap_ms = last_read.elapsed().as_millis() as u64;
+        last_read = Instant::now();
+        mark_alive(events, signals, &mut running, on_status);
+
+        let speaking = speech_detector.is_speech(&samples)?;
+        for mut window in windows.push_with_activity(&samples, speaking) {
+            window.pcm_gap_ms = pcm_gap_ms;
+            enqueue(events, queue, window);
+        }
+    }
+
+    if !signals.stop_requested()
+        && let Some(window) = windows.flush()
+    {
+        enqueue(events, queue, window);
+    }
+
+    Ok(())
 }
 
 #[expect(

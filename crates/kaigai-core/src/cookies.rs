@@ -103,6 +103,7 @@ fn safari_cookie_paths(home: &Path) -> [PathBuf; 2] {
     ]
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn probe_safari_paths(candidates: &[PathBuf]) -> SafariCookieAccess {
     let mut saw_permission_denied = false;
     for path in candidates {
