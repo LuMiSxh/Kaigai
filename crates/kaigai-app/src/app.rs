@@ -22,12 +22,13 @@ use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot};
 
+#[cfg(debug_assertions)]
+use crate::views::developer::DeveloperView;
 use crate::{
     hotkeys::{self, HotkeyCommand, HotkeyHandle},
     platform, theme,
     tray::{self, TrayCommand, TrayHandle},
     views::{
-        developer::DeveloperView,
         onboarding::OnboardingView,
         overlay::OverlayView,
         settings::{SettingsTab, SettingsView},

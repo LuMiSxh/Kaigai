@@ -29,4 +29,6 @@ pub(crate) use badge::{Badge, BadgeTone};
 pub(crate) use button::{Button, ButtonVariant, IconButton};
 pub(crate) use feedback::{Alert, ProgressBar, pulse_dot};
 pub(crate) use input::{InputField, SegmentedControl, Toggle};
-pub(crate) use layout::{FieldRow, PathDisplay, Section, Stat};
+#[cfg(debug_assertions)]
+pub(crate) use layout::Stat;
+pub(crate) use layout::{FieldRow, PathDisplay, Section};

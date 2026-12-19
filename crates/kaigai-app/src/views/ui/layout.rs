@@ -254,6 +254,7 @@ impl RenderOnce for PathDisplay {
     }
 }
 
+#[cfg(debug_assertions)]
 #[derive(IntoElement)]
 pub(crate) struct Stat {
     label: SharedString,
@@ -262,6 +263,7 @@ pub(crate) struct Stat {
     value_color: Option<Hsla>,
 }
 
+#[cfg(debug_assertions)]
 impl Stat {
     pub(crate) fn new(label: impl Into<SharedString>, value: impl Into<SharedString>) -> Self {
         Self {
@@ -283,6 +285,7 @@ impl Stat {
     }
 }
 
+#[cfg(debug_assertions)]
 impl RenderOnce for Stat {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let lumi = cx.lumi();
