@@ -25,7 +25,7 @@ pub(super) struct SystemAudioCapture {
     #[cfg(target_os = "macos")]
     stream: screencapturekit::stream::SCStream,
     #[cfg(not(target_os = "macos"))]
-    _stream: cpal::Stream,
+    stream: cpal::Stream,
 }
 
 impl SystemAudioCapture {
@@ -40,7 +40,7 @@ impl SystemAudioCapture {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            drop(self._stream);
+            drop(self.stream);
         }
     }
 }
@@ -253,7 +253,7 @@ fn start_platform_capture() -> Result<(SystemAudioCapture, Receiver<Vec<f32>>), 
 
     let sample_rate = supported.sample_rate();
     let channels = usize::from(supported.channels());
-    let config: cpal::StreamConfig = supported.clone().into();
+    let config: cpal::StreamConfig = supported.into();
     let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(64);
 
     let err_fn = |error: cpal::Error| {
@@ -297,7 +297,7 @@ fn start_platform_capture() -> Result<(SystemAudioCapture, Receiver<Vec<f32>>), 
         .play()
         .map_err(|error| format!("Failed to start system audio capture stream: {error}"))?;
 
-    Ok((SystemAudioCapture { _stream: stream }, rx))
+    Ok((SystemAudioCapture { stream }, rx))
 }
 
 #[cfg(test)]
