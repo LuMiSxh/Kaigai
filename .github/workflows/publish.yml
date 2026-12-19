@@ -130,6 +130,17 @@ jobs:
         with:
           cache-on-failure: true
 
+      - name: Pre-fetch an executable AppRun (Linux)
+        # cargo-packager writes AppRun with mode 0744, which current appimagetool rejects;
+        # it skips the download when the file already exists, so place it with 0755 first.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          tools="$HOME/.cache/.cargo-packager/AppImage"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          chmod 755 "$tools/AppRun-x86_64"
+
       - name: Package
         shell: bash
         run: just package
@@ -140,7 +151,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
-          mapfile -t files < <(find target/packager -maxdepth 1 -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.AppImage' -o -name '*-setup.exe' \))
+          # macOS ships bash 3.2, which has no mapfile.
+          shopt -s nullglob
+          files=(target/packager/*.dmg target/packager/*.deb target/packager/*.AppImage target/packager/*-setup.exe)
           if [ "${#files[@]}" -eq 0 ]; then
             echo "::error::cargo-packager produced no installers in target/packager"
             exit 1
