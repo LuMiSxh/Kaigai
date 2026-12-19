@@ -22,15 +22,17 @@ use kaigai_core::{
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
-    app, platform,
+    app, hotkeys, platform,
     theme::ActiveLumi as _,
     views::{settings::SettingsTab, ui},
 };
 
 const MAX_LINES: usize = 2;
-const FADE_AFTER: Duration = Duration::from_millis(4_000);
-const CLEAR_AFTER_FADE: Duration = Duration::from_millis(700);
+const FADE_AFTER: Duration = Duration::from_millis(4_500);
+const CLEAR_AFTER_FADE: Duration = Duration::from_millis(900);
 const ERROR_VISIBLE: Duration = Duration::from_millis(6_000);
+const LOCK_TOAST_VISIBLE: Duration = Duration::from_millis(3_400);
+const SHORT_TOAST_VISIBLE: Duration = Duration::from_millis(1_800);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OverlayMode {
@@ -45,8 +47,15 @@ struct CaptionLine {
     id: u64,
     text: String,
     is_final: bool,
-    dimmed: bool,
+    fading_out: bool,
     updated_at: Instant,
+}
+
+#[derive(Clone)]
+struct OverlayToast {
+    id: u64,
+    message: String,
+    expires_at: Instant,
 }
 
 pub(crate) struct OverlayView {
@@ -57,6 +66,9 @@ pub(crate) struct OverlayView {
     focus_handle: FocusHandle,
     lines: Vec<CaptionLine>,
     next_line_id: u64,
+    live_hovered: bool,
+    toast: Option<OverlayToast>,
+    next_toast_id: u64,
     error_text: Option<String>,
     safari_permission_error: bool,
     error_expires_at: Option<Instant>,
@@ -99,11 +111,13 @@ impl OverlayView {
             }
         });
 
-        // Periodic tick to handle caption dim/expiry and auto-clearing non-persistent errors.
+        // Periodic tick drives caption fade-out scheduling, toast expiry, and
+        // non-persistent error dismissal. Visual opacity interpolation itself
+        // runs at full display refresh rate via GPUI springs.
         let timer_task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(250))
+                    .timer(Duration::from_millis(120))
                     .await;
                 let keep = this.update_in(cx, |this, window, cx| {
                     this.tick_timers(window, cx);
@@ -122,6 +136,9 @@ impl OverlayView {
             focus_handle,
             lines: Vec::new(),
             next_line_id: 1,
+            live_hovered: false,
+            toast: None,
+            next_toast_id: 1,
             error_text: None,
             safari_permission_error: false,
             error_expires_at: None,
@@ -147,14 +164,29 @@ impl OverlayView {
         }
     }
 
+    /// Always draggable and resizable whenever click-through isn't active —
+    /// including while loading a model or displaying live captions.
     fn is_draggable(&self) -> bool {
         let mode = self.mode();
-        mode == OverlayMode::Input || (mode == OverlayMode::Live && !self.settings.click_through)
+        match mode {
+            OverlayMode::Input | OverlayMode::Loading | OverlayMode::Error => true,
+            OverlayMode::Live => !self.settings.click_through,
+        }
     }
 
     fn sync_native_window(&self, window: &Window) {
         let click_through = self.mode() == OverlayMode::Live && self.settings.click_through;
         platform::configure_overlay_window(window, self.settings.always_on_top, click_through);
+    }
+
+    fn show_toast(&mut self, message: impl Into<String>, duration: Duration) {
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toast = Some(OverlayToast {
+            id,
+            message: message.into(),
+            expires_at: Instant::now() + duration,
+        });
     }
 
     fn handle_event(&mut self, event: AppEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,12 +195,32 @@ impl OverlayView {
                 self.session_status = status;
                 if matches!(status, SessionStatus::Idle | SessionStatus::Failed) {
                     self.lines.clear();
+                    self.live_hovered = false;
                 }
                 self.sync_native_window(window);
                 cx.notify();
             }
             AppEvent::SettingsUpdated(settings) => {
+                let was_locked = self.settings.click_through;
+                let now_locked = settings.click_through;
                 self.settings = *settings;
+                if self.mode() == OverlayMode::Live && was_locked != now_locked {
+                    if now_locked {
+                        self.live_hovered = false;
+                        self.show_toast(
+                            format!(
+                                "Click-through locked · Press {} or use menu bar to unlock",
+                                hotkeys::LOCK_SHORTCUT_LABEL
+                            ),
+                            LOCK_TOAST_VISIBLE,
+                        );
+                    } else {
+                        self.show_toast(
+                            "Unlocked · Drag or hover for controls",
+                            SHORT_TOAST_VISIBLE,
+                        );
+                    }
+                }
                 self.sync_native_window(window);
                 cx.notify();
             }
@@ -236,7 +288,7 @@ impl OverlayView {
         {
             last.text = text;
             last.is_final = is_final;
-            last.dimmed = false;
+            last.fading_out = false;
             last.updated_at = now;
             return;
         }
@@ -246,7 +298,7 @@ impl OverlayView {
             id,
             text,
             is_final,
-            dimmed: false,
+            fading_out: false,
             updated_at: now,
         });
         while self.lines.len() > MAX_LINES {
@@ -294,6 +346,13 @@ impl OverlayView {
             changed = true;
         }
 
+        if let Some(toast) = &self.toast
+            && now >= toast.expires_at
+        {
+            self.toast = None;
+            changed = true;
+        }
+
         let mut i = 0;
         while i < self.lines.len() {
             let elapsed = now.saturating_duration_since(self.lines[i].updated_at);
@@ -302,8 +361,8 @@ impl OverlayView {
                 changed = true;
                 continue;
             }
-            if elapsed >= FADE_AFTER && !self.lines[i].dimmed {
-                self.lines[i].dimmed = true;
+            if elapsed >= FADE_AFTER && !self.lines[i].fading_out {
+                self.lines[i].fading_out = true;
                 changed = true;
             }
             i += 1;
@@ -324,6 +383,28 @@ impl OverlayView {
         self.error_expires_at = None;
         if let Err(error) = self.services.start_session(&url) {
             self.show_error(error, false, window, cx);
+        }
+    }
+
+    fn start_system_audio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error_text = None;
+        self.safari_permission_error = false;
+        self.error_expires_at = None;
+        if let Err(error) = self.services.start_system_audio_session() {
+            self.show_error(error, false, window, cx);
+        }
+    }
+
+    fn copy_last_caption(&mut self, cx: &mut Context<Self>) {
+        let text = self
+            .lines
+            .last()
+            .map(|line| line.text.clone())
+            .or_else(|| self.services.last_caption());
+        if let Some(text) = text {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.show_toast("Copied caption to clipboard", SHORT_TOAST_VISIBLE);
+            cx.notify();
         }
     }
 
@@ -376,6 +457,12 @@ impl Render for OverlayView {
             .items_center()
             .justify_center()
             .p_2()
+            .on_hover(cx.listener(|this, &hovered, _, cx| {
+                if this.live_hovered != hovered {
+                    this.live_hovered = hovered;
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if event.keystroke.key == "escape" {
                     if this.session_status.is_active() {
@@ -386,9 +473,10 @@ impl Render for OverlayView {
                 }
             }))
             .when(draggable, |d| {
-                d.on_mouse_down(MouseButton::Left, |_, window, _| {
-                    window.start_window_move();
-                })
+                d.cursor_grab()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                        window.start_window_move();
+                    })
             });
 
         match mode {
@@ -425,87 +513,145 @@ impl Render for OverlayView {
                                     ),
                             )
                             .child(
-                                ui::Button::secondary("overlay-paste", "Paste")
-                                    .h(px(34.))
-                                    .px_3()
-                                    .py_0()
-                                    .rounded(px(10.))
-                                    .text_size(px(13.))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        if let Some(item) = cx.read_from_clipboard()
-                                            && let Some(text) = item.text()
-                                        {
-                                            let trimmed = text.trim().to_owned();
-                                            if !trimmed.is_empty() {
-                                                this.url_input.update(cx, |state, cx| {
-                                                    state.set_value(trimmed, window, cx);
-                                                });
-                                                cx.notify();
-                                            }
-                                        }
-                                    })),
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        ui::Button::secondary("overlay-paste", "Paste")
+                                            .h(px(34.))
+                                            .px_3()
+                                            .py_0()
+                                            .rounded(px(10.))
+                                            .text_size(px(13.))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some(item) = cx.read_from_clipboard()
+                                                    && let Some(text) = item.text()
+                                                {
+                                                    let trimmed = text.trim().to_owned();
+                                                    if !trimmed.is_empty() {
+                                                        this.url_input.update(cx, |state, cx| {
+                                                            state.set_value(trimmed, window, cx);
+                                                        });
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            })),
+                                    ),
                             )
                             .child(
-                                ui::Button::primary("overlay-start", "Start")
-                                    .h(px(34.))
-                                    .px_4()
-                                    .py_0()
-                                    .rounded(px(10.))
-                                    .text_size(px(13.))
-                                    .disabled(!url_non_empty)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.start_session(window, cx);
-                                    })),
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        ui::Button::primary("overlay-start", "Start")
+                                            .h(px(34.))
+                                            .px_4()
+                                            .py_0()
+                                            .rounded(px(10.))
+                                            .text_size(px(13.))
+                                            .disabled(!url_non_empty)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.start_session(window, cx);
+                                            })),
+                                    ),
                             )
                             .child(
-                                ui::IconButton::new(
-                                    "overlay-settings",
-                                    IconName::Settings,
-                                    "Settings",
-                                )
-                                .variant(ui::ButtonVariant::Secondary)
-                                .size(px(34.))
-                                .rounded(px(10.))
-                                .on_click(|_, _, cx| {
-                                    app::open_settings(cx, SettingsTab::Engine);
-                                }),
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        ui::IconButton::new(
+                                            "overlay-system-audio",
+                                            IconName::AudioLines,
+                                            "Capture system audio (no URL needed)",
+                                        )
+                                        .variant(ui::ButtonVariant::Secondary)
+                                        .size(px(34.))
+                                        .rounded(px(10.))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.start_system_audio(window, cx);
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        ui::IconButton::new(
+                                            "overlay-settings",
+                                            IconName::Settings,
+                                            "Settings",
+                                        )
+                                        .variant(ui::ButtonVariant::Secondary)
+                                        .size(px(34.))
+                                        .rounded(px(10.))
+                                        .on_click(|_, _, cx| {
+                                            app::open_settings(cx, SettingsTab::Engine);
+                                        }),
+                                    ),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
                             .text_color(lumi.text_muted)
-                            .child("Drag to position · Drag a corner to resize · Esc quits (or stops while live)"),
+                            .child(format!(
+                                "Drag to position · Resize corners · {} locks/unlocks while live · Esc quits",
+                                hotkeys::LOCK_SHORTCUT_LABEL
+                            )),
                     );
                 root = root.child(card).children(Self::render_resize_handles());
             }
             OverlayMode::Loading => {
                 let label = self.session_status.loading_label().unwrap_or("Working…");
-                root = root.child(
-                    h_flex()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .py_3()
-                        .rounded(px(16.))
-                        .border_1()
-                        .border_color(lumi.border_strong.opacity(0.6))
-                        .bg(lumi.surface.opacity(0.96))
-                        .shadow_lg()
-                        .child(ui::pulse_dot("overlay-loading-dot", lumi.accent_fill))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(lumi.text)
-                                .child(label),
-                        )
-                        .child(ui::Button::ghost("overlay-stop", "Stop").sm().on_click(
-                            cx.listener(|this, _, _, _| {
-                                this.services.stop_session();
-                            }),
-                        )),
-                );
+                root = root
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .px_4()
+                            .py_2p5()
+                            .rounded(px(14.))
+                            .border_1()
+                            .border_color(lumi.border_strong.opacity(0.75))
+                            .bg(lumi.surface.opacity(0.95))
+                            .shadow_md()
+                            .child(ui::pulse_dot("overlay-loading-dot", lumi.accent_fill))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(lumi.text)
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        ui::IconButton::new(
+                                            "overlay-stop",
+                                            IconName::Square,
+                                            "Stop",
+                                        )
+                                        .variant(ui::ButtonVariant::Ghost)
+                                        .size(px(28.))
+                                        .rounded(px(8.))
+                                        .on_click(
+                                            cx.listener(|this, _, _, _| {
+                                                this.services.stop_session();
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .children(Self::render_resize_handles());
             }
             OverlayMode::Error => {
                 let message = self.error_text.clone().unwrap_or_default();
@@ -548,49 +694,15 @@ impl Render for OverlayView {
                             ui::Alert::new(lumi.danger)
                                 .body(message)
                                 .actions(actions)
-                                .shadow_lg(),
+                                .shadow_md(),
                         ),
                 );
             }
             OverlayMode::Live => {
-                let unlocked_controls = (!self.settings.click_through).then(|| {
-                    h_flex()
-                        .absolute()
-                        .top_2()
-                        .right_2()
-                        .gap_1p5()
-                        .px_2()
-                        .py_1()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(lumi.border_strong.opacity(0.5))
-                        .bg(lumi.surface.opacity(0.92))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            ui::Button::ghost("live-lock", "Lock")
-                                .sm()
-                                .on_click(cx.listener(|this, _, _, _| {
-                                    let mut next = this.services.settings();
-                                    next.click_through = true;
-                                    let _ = this.services.update_settings(next);
-                                })),
-                        )
-                        .child(
-                            ui::Button::ghost("live-stop", "Stop")
-                                .sm()
-                                .on_click(cx.listener(|this, _, _, _| {
-                                    this.services.stop_session();
-                                })),
-                        )
-                        .child(
-                            ui::IconButton::new("live-settings", IconName::Settings, "Settings")
-                                .variant(ui::ButtonVariant::Ghost)
-                                .on_click(|_, _, cx| {
-                                    app::open_settings(cx, SettingsTab::Appearance);
-                                }),
-                        )
-                });
-                if !self.lines.is_empty() {
+                let has_lines = !self.lines.is_empty();
+                let unlocked = !self.settings.click_through;
+
+                if has_lines {
                     let fg = platform::parse_hex_color(&self.settings.text_color, 1.0, white());
                     let bg = platform::parse_hex_color(
                         &self.settings.background_color,
@@ -613,16 +725,16 @@ impl Render for OverlayView {
                         .gap_1p5()
                         .children(self.lines.iter().enumerate().map(|(index, line)| {
                             let is_previous = index + 1 < total;
-                            let opacity = if line.dimmed {
-                                0.35
+                            let target_opacity = if line.fading_out {
+                                0.0_f32
                             } else if is_previous {
-                                0.78
+                                0.74
                             } else if !line.is_final {
                                 0.88
                             } else {
                                 1.0
                             };
-                            div()
+                            let pill = div()
                                 .id(ElementId::Integer(line.id))
                                 .max_w_full()
                                 .px_4()
@@ -635,15 +747,127 @@ impl Render for OverlayView {
                                 .line_height(font_size * 1.25)
                                 .font_weight(font_weight)
                                 .when_some(primary_family, Styled::font_family)
-                                .opacity(opacity)
                                 .text_center()
                                 .whitespace_normal()
                                 .child(line.text.clone())
+                                .with_animation(
+                                    ("caption-enter", line.id),
+                                    ui::motion::enter(),
+                                    |el, progress| {
+                                        el.mt(px((1.0 - progress) * 10.0)).opacity(progress)
+                                    },
+                                );
+                            div().max_w_full().child(pill).with_spring(
+                                ("caption-opacity", line.id),
+                                ui::motion::fade().to(target_opacity),
+                                Styled::opacity,
+                            )
                         }));
                     root = root.child(stack);
                 }
-                if let Some(controls) = unlocked_controls {
-                    root = root.child(controls);
+
+                if unlocked {
+                    let hud_target = if self.live_hovered {
+                        1.0_f32
+                    } else if has_lines {
+                        0.0
+                    } else {
+                        0.55
+                    };
+                    let lock_tip = format!("Lock click-through ({})", hotkeys::LOCK_SHORTCUT_LABEL);
+                    let hud = h_flex()
+                        .absolute()
+                        .top_2()
+                        .right_2()
+                        .items_center()
+                        .gap_1()
+                        .px_1p5()
+                        .py_1()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(lumi.border_strong.opacity(0.6))
+                        .bg(lumi.surface.opacity(0.92))
+                        .shadow_sm()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .when(has_lines || self.services.last_caption().is_some(), |bar| {
+                            bar.child(
+                                ui::IconButton::new(
+                                    "live-copy",
+                                    IconName::Copy,
+                                    "Copy last caption",
+                                )
+                                .variant(ui::ButtonVariant::Ghost)
+                                .size(px(28.))
+                                .rounded(px(8.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.copy_last_caption(cx);
+                                    },
+                                )),
+                            )
+                        })
+                        .child(
+                            ui::IconButton::new("live-lock", IconName::Lock, lock_tip)
+                                .variant(ui::ButtonVariant::Ghost)
+                                .size(px(28.))
+                                .rounded(px(8.))
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    let mut next = this.services.settings();
+                                    next.click_through = true;
+                                    let _ = this.services.update_settings(next);
+                                })),
+                        )
+                        .child(
+                            ui::IconButton::new(
+                                "live-settings",
+                                IconName::Settings,
+                                "Subtitle appearance",
+                            )
+                            .variant(ui::ButtonVariant::Ghost)
+                            .size(px(28.))
+                            .rounded(px(8.))
+                            .on_click(|_, _, cx| {
+                                app::open_settings(cx, SettingsTab::Appearance);
+                            }),
+                        )
+                        .child(
+                            ui::IconButton::new("live-stop", IconName::Square, "Stop subtitles")
+                                .variant(ui::ButtonVariant::Ghost)
+                                .size(px(28.))
+                                .rounded(px(8.))
+                                .on_click(cx.listener(|this, _, _, _| {
+                                    this.services.stop_session();
+                                })),
+                        )
+                        .with_spring(
+                            "live-hud-opacity",
+                            ui::motion::settle().to(hud_target),
+                            Styled::opacity,
+                        );
+                    root = root.child(hud).children(Self::render_resize_handles());
+                }
+
+                if let Some(toast) = &self.toast {
+                    let pill = div()
+                        .absolute()
+                        .bottom_2()
+                        .px_3()
+                        .py_1()
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(lumi.border_strong.opacity(0.65))
+                        .bg(lumi.surface.opacity(0.92))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(lumi.text)
+                        .shadow_sm()
+                        .child(toast.message.clone())
+                        .with_animation(
+                            ("overlay-toast-enter", toast.id),
+                            ui::motion::enter(),
+                            |el, t| el.mb(px((1.0 - t) * 6.0)).opacity(t),
+                        );
+                    root = root.child(pill);
                 }
             }
         }

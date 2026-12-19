@@ -36,12 +36,78 @@ pub(crate) fn configure_overlay_window(window: &Window, always_on_top: bool, cli
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub(crate) fn configure_overlay_window(window: &Window, always_on_top: bool, click_through: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as *mut core::ffi::c_void;
+    // SAFETY: GPUI guarantees the Win32 HWND is valid for the duration of the window borrow.
+    unsafe {
+        let insert_after = if always_on_top {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
+        SetWindowPos(
+            hwnd,
+            insert_after,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let transparent_bits = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+        let next_style = if click_through {
+            style | transparent_bits
+        } else {
+            style & !(WS_EX_TRANSPARENT as isize)
+        };
+        if next_style != style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+/// Wayland compositors do not allow clients to force always-on-top or
+/// click-through without layer-shell protocols; left as an explicit no-op.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) fn configure_overlay_window(
     _window: &Window,
     _always_on_top: bool,
     _click_through: bool,
 ) {
+}
+
+/// Open a URL in the user's default browser.
+pub(crate) fn open_url(url: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(url).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = Command::new("cmd").args(["/c", "start", "", url]).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(url).spawn();
 }
 
 /// Open a directory in the platform's file manager (Finder / Explorer / xdg-open).

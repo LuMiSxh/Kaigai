@@ -1,4 +1,4 @@
-//! Lumi motion tokens and spring helpers.
+//! Lumi motion tokens and frame-driven spring/easing helpers.
 
 use std::time::Duration;
 
@@ -11,8 +11,19 @@ use std::time::Duration;
 )]
 use gpui_kit::*;
 
+/// Snappy critically-damped spring for UI pills, toggles, and hover HUDs.
 pub(crate) fn settle() -> SpringAnimation {
     SpringAnimation::new(SpringConfig::new(400., 40., 1.))
+}
+
+/// Smooth critically-damped spring for subtitle opacity and fade transitions.
+pub(crate) fn fade() -> SpringAnimation {
+    SpringAnimation::new(SpringConfig::new(110., 21., 1.))
+}
+
+/// Fast ease-out animation for newly arriving caption lines and toasts.
+pub(crate) fn enter() -> Animation {
+    Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint())
 }
 
 pub(crate) fn pulse<E>(element: E, id: impl Into<ElementId>) -> AnimationElement<E>

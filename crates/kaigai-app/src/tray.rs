@@ -1,21 +1,29 @@
-//! Menu-bar / system tray icon with live-synced quick toggles and session controls.
+//! Menu-bar / system tray icon with live-synced quick toggles, transcript
+//! export, system audio capture, and update notifications.
 
-use kaigai_core::{events::SessionStatus, settings::AppSettings};
+use kaigai_core::{events::SessionStatus, settings::AppSettings, updates::AppUpdateInfo};
 use tokio::sync::mpsc;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
 };
 
+use crate::hotkeys;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TrayCommand {
     ShowOverlay,
+    StartSystemAudio,
     StopSession,
     ToggleClickThrough,
     ToggleAlwaysOnTop,
     SetTask(&'static str),
     SetCaptionMode(&'static str),
     SetLanguage(&'static str),
+    CopyLastCaption,
+    ExportTranscriptSrt,
+    ExportTranscriptTxt,
+    OpenUpdateRelease,
     OpenSettings,
     OpenLogsFolder,
     OpenOnboarding,
@@ -27,6 +35,7 @@ pub(crate) enum TrayCommand {
 pub(crate) struct TrayHandle {
     _tray: TrayIcon,
     status_item: MenuItem,
+    system_audio_item: MenuItem,
     stop_item: MenuItem,
     click_through_item: CheckMenuItem,
     always_on_top_item: CheckMenuItem,
@@ -35,10 +44,14 @@ pub(crate) struct TrayHandle {
     caption_stable_item: CheckMenuItem,
     caption_live_item: CheckMenuItem,
     lang_items: [(&'static str, CheckMenuItem); 5],
+    copy_caption_item: MenuItem,
+    export_srt_item: MenuItem,
+    export_txt_item: MenuItem,
+    update_item: MenuItem,
 }
 
 impl TrayHandle {
-    pub(crate) fn sync(&self, status: SessionStatus, settings: &AppSettings) {
+    pub(crate) fn sync(&self, status: SessionStatus, settings: &AppSettings, has_transcript: bool) {
         let state_text = match status {
             SessionStatus::Idle => format!("Idle · {}", settings.model),
             SessionStatus::Starting => "Starting…".into(),
@@ -50,6 +63,7 @@ impl TrayHandle {
             SessionStatus::Failed => "Last session failed".into(),
         };
         self.status_item.set_text(format!("Status: {state_text}"));
+        self.system_audio_item.set_enabled(!status.is_active());
         self.stop_item.set_enabled(status.is_active());
         self.click_through_item.set_checked(settings.click_through);
         self.always_on_top_item.set_checked(settings.always_on_top);
@@ -64,6 +78,20 @@ impl TrayHandle {
         for (code, item) in &self.lang_items {
             item.set_checked(settings.source_language == *code);
         }
+        self.copy_caption_item.set_enabled(has_transcript);
+        self.export_srt_item.set_enabled(has_transcript);
+        self.export_txt_item.set_enabled(has_transcript);
+    }
+
+    pub(crate) fn set_update_available(&self, update: Option<&AppUpdateInfo>) {
+        if let Some(info) = update {
+            self.update_item
+                .set_text(format!("Update Available (v{})…", info.version));
+            self.update_item.set_enabled(true);
+        } else {
+            self.update_item.set_text("Kaigai is Up to Date");
+            self.update_item.set_enabled(false);
+        }
     }
 }
 
@@ -76,12 +104,26 @@ pub(crate) fn init(
     initial_settings: &AppSettings,
 ) -> Result<(TrayHandle, mpsc::UnboundedReceiver<TrayCommand>), String> {
     let status_item = MenuItem::with_id("status", "Status: Idle", false, None);
-    let show_bar = MenuItem::with_id("show_bar", "Show Subtitle Bar", true, None);
+    let show_bar = MenuItem::with_id(
+        "show_bar",
+        format!("Show Subtitle Bar ({})", hotkeys::SHOW_SHORTCUT_LABEL),
+        true,
+        None,
+    );
+    let system_audio_item = MenuItem::with_id(
+        "start_system_audio",
+        "Capture System Audio",
+        !initial_status.is_active(),
+        None,
+    );
     let stop_item = MenuItem::with_id("stop_session", "Stop Subtitles", false, None);
 
     let click_through_item = CheckMenuItem::with_id(
         "toggle_click_through",
-        "Click-Through While Live",
+        format!(
+            "Click-Through While Live ({})",
+            hotkeys::LOCK_SHORTCUT_LABEL
+        ),
         true,
         initial_settings.click_through,
         None,
@@ -191,6 +233,20 @@ pub(crate) fn init(
         lang_submenu.append(item).map_err(|e| e.to_string())?;
     }
 
+    let copy_caption_item = MenuItem::with_id("copy_caption", "Copy Last Caption", false, None);
+    let export_srt_item = MenuItem::with_id("export_srt", "Export Subtitles (.srt)…", false, None);
+    let export_txt_item = MenuItem::with_id("export_txt", "Export Plain Text (.txt)…", false, None);
+    let transcript_submenu = Submenu::new("Transcript", true);
+    transcript_submenu
+        .append_items(&[
+            &copy_caption_item,
+            &PredefinedMenuItem::separator(),
+            &export_srt_item,
+            &export_txt_item,
+        ])
+        .map_err(|e| e.to_string())?;
+
+    let update_item = MenuItem::with_id("open_update", "Kaigai is Up to Date", false, None);
     let open_settings = MenuItem::with_id("open_settings", "Settings…", true, None);
     let open_logs = MenuItem::with_id("open_logs", "Open Logs Folder", true, None);
     let open_onboarding = MenuItem::with_id("open_onboarding", "Setup Tour…", true, None);
@@ -203,6 +259,7 @@ pub(crate) fn init(
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|e| e.to_string())?;
     menu.append(&show_bar).map_err(|e| e.to_string())?;
+    menu.append(&system_audio_item).map_err(|e| e.to_string())?;
     menu.append(&stop_item).map_err(|e| e.to_string())?;
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|e| e.to_string())?;
@@ -212,8 +269,11 @@ pub(crate) fn init(
         .map_err(|e| e.to_string())?;
     menu.append(&output_submenu).map_err(|e| e.to_string())?;
     menu.append(&lang_submenu).map_err(|e| e.to_string())?;
+    menu.append(&transcript_submenu)
+        .map_err(|e| e.to_string())?;
     menu.append(&PredefinedMenuItem::separator())
         .map_err(|e| e.to_string())?;
+    menu.append(&update_item).map_err(|e| e.to_string())?;
     menu.append(&open_settings).map_err(|e| e.to_string())?;
     menu.append(&open_logs).map_err(|e| e.to_string())?;
     menu.append(&open_onboarding).map_err(|e| e.to_string())?;
@@ -235,6 +295,7 @@ pub(crate) fn init(
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
         let cmd = match event.id().as_ref() {
             "show_bar" => Some(TrayCommand::ShowOverlay),
+            "start_system_audio" => Some(TrayCommand::StartSystemAudio),
             "stop_session" => Some(TrayCommand::StopSession),
             "toggle_click_through" => Some(TrayCommand::ToggleClickThrough),
             "toggle_always_on_top" => Some(TrayCommand::ToggleAlwaysOnTop),
@@ -247,6 +308,10 @@ pub(crate) fn init(
             "lang_zh" => Some(TrayCommand::SetLanguage("zh")),
             "lang_en" => Some(TrayCommand::SetLanguage("en")),
             "lang_auto" => Some(TrayCommand::SetLanguage("auto")),
+            "copy_caption" => Some(TrayCommand::CopyLastCaption),
+            "export_srt" => Some(TrayCommand::ExportTranscriptSrt),
+            "export_txt" => Some(TrayCommand::ExportTranscriptTxt),
+            "open_update" => Some(TrayCommand::OpenUpdateRelease),
             "open_settings" => Some(TrayCommand::OpenSettings),
             "open_logs" => Some(TrayCommand::OpenLogsFolder),
             "open_onboarding" => Some(TrayCommand::OpenOnboarding),
@@ -263,6 +328,7 @@ pub(crate) fn init(
     let handle = TrayHandle {
         _tray: tray,
         status_item,
+        system_audio_item,
         stop_item,
         click_through_item,
         always_on_top_item,
@@ -271,8 +337,12 @@ pub(crate) fn init(
         caption_stable_item,
         caption_live_item,
         lang_items,
+        copy_caption_item,
+        export_srt_item,
+        export_txt_item,
+        update_item,
     };
-    handle.sync(initial_status, initial_settings);
+    handle.sync(initial_status, initial_settings, false);
     Ok((handle, rx))
 }
 

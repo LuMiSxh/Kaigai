@@ -17,7 +17,9 @@ path = "src/main.rs"
 [dependencies]
 kaigai-core = { path = "../kaigai-core" }
 
+dirs = { workspace = true }
 gpui-kit = "1.0.0"
+global-hotkey = "0.11"
 image = { workspace = true }
 raw-window-handle = "0.6"
 single-instance = "0.3"
@@ -28,6 +30,9 @@ tray-icon = "0.23"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSColor", "NSView", "NSWindow"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [package.metadata.packager]
 product-name = "Kaigai"

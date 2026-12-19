@@ -19,13 +19,14 @@ use kaigai_core::{
     models::ModelInfo,
     settings::{AppSettings, DEFAULT_FONT_FAMILY, ThemePreference},
     tools::{ToolSource, ToolStatus},
+    updates::AppUpdateInfo,
 };
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 
 use crate::{
-    app, platform,
+    app, hotkeys, platform,
     theme::{ActiveLumi as _, Tone},
     views::ui,
 };
@@ -72,6 +73,10 @@ const LANGUAGES: [(&str, &str); 5] = [
 const TASKS: [(&str, &str); 2] = [
     ("translate", "Translate to EN"),
     ("transcribe", "Transcribe"),
+];
+const TRANSLATION_BACKENDS: [(&str, &str); 2] = [
+    ("whisper", "Whisper built-in"),
+    ("local_llm", "Local LLM (2-stage)"),
 ];
 const CAPTION_MODES: [(&str, &str); 2] = [("stable", "Stable"), ("live", "Live")];
 const CHUNK_MODES: [(&str, &str); 2] = [("adaptive", "Adaptive"), ("fixed", "Fixed")];
@@ -123,6 +128,9 @@ pub(crate) struct SettingsView {
     confirming_model_removal: Option<String>,
     checking_yt_dlp: bool,
     installing_yt_dlp: bool,
+    checking_app_update: bool,
+    app_update: Option<AppUpdateInfo>,
+    testing_llm: bool,
     testing_cookies: bool,
     show_advanced_timing: bool,
     confirming_reset: bool,
@@ -134,6 +142,8 @@ pub(crate) struct SettingsView {
     max_chunk_input: Entity<InputState>,
     end_silence_input: Entity<InputState>,
     overlap_input: Entity<InputState>,
+    llm_endpoint_input: Entity<InputState>,
+    llm_model_input: Entity<InputState>,
     font_size_input: Entity<InputState>,
     font_weight_input: Entity<InputState>,
     text_color_input: Entity<InputState>,
@@ -173,6 +183,13 @@ impl SettingsView {
         let max_chunk_input = make_input(window, cx, draft.maximum_chunk_ms.to_string(), "6000");
         let end_silence_input = make_input(window, cx, draft.end_silence_ms.to_string(), "600");
         let overlap_input = make_input(window, cx, draft.overlap_ms.to_string(), "600");
+        let llm_endpoint_input = make_input(
+            window,
+            cx,
+            draft.llm_endpoint.clone(),
+            "http://127.0.0.1:11434/v1",
+        );
+        let llm_model_input = make_input(window, cx, draft.llm_model.clone(), "translategemma:4b");
         let font_size_input = make_input(window, cx, draft.font_size_px.to_string(), "36");
         let font_weight_input = make_input(window, cx, draft.font_weight.to_string(), "600");
         let text_color_input = make_input(window, cx, draft.text_color.clone(), "#ffffff");
@@ -187,24 +204,25 @@ impl SettingsView {
             "/path/to/cookies.txt",
         );
 
-        let mut subscriptions = Vec::new();
-        for input in [
-            &text_color_input,
-            &bg_color_input,
-            &font_size_input,
-            &font_weight_input,
-            &browser_profile_input,
-            &cookie_file_input,
-        ] {
-            subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.sync_inputs_to_draft(cx);
-                    cx.notify();
-                }
-            }));
-        }
+        let subscriptions = subscribe_inputs(
+            cx,
+            [
+                &text_color_input,
+                &bg_color_input,
+                &font_size_input,
+                &font_weight_input,
+                &offset_input,
+            ],
+            [
+                &browser_profile_input,
+                &cookie_file_input,
+                &llm_endpoint_input,
+                &llm_model_input,
+            ],
+        );
 
         let event_task = spawn_event_listener(window, cx, &services);
+        let app_update = cx.global::<app::ShellState>().available_update.clone();
 
         let view = Self {
             services,
@@ -223,6 +241,9 @@ impl SettingsView {
             confirming_model_removal: None,
             checking_yt_dlp: false,
             installing_yt_dlp: false,
+            checking_app_update: false,
+            app_update,
+            testing_llm: false,
             testing_cookies: false,
             show_advanced_timing: false,
             confirming_reset: false,
@@ -232,6 +253,8 @@ impl SettingsView {
             max_chunk_input,
             end_silence_input,
             overlap_input,
+            llm_endpoint_input,
+            llm_model_input,
             font_size_input,
             font_weight_input,
             text_color_input,
@@ -362,6 +385,33 @@ impl SettingsView {
             .value()
             .trim()
             .clone_into(&mut self.draft.cookie_file);
+        self.llm_endpoint_input
+            .read(cx)
+            .value()
+            .trim()
+            .clone_into(&mut self.draft.llm_endpoint);
+        self.llm_model_input
+            .read(cx)
+            .value()
+            .trim()
+            .clone_into(&mut self.draft.llm_model);
+    }
+
+    /// Persist valid overlay appearance changes immediately so live subtitles
+    /// reflect font, color, opacity, offset, and lock adjustments in real time.
+    fn apply_live_appearance(&self, _cx: &App) {
+        let mut next = self.services.settings();
+        next.font_family.clone_from(&self.draft.font_family);
+        next.font_size_px = self.draft.font_size_px;
+        next.font_weight = self.draft.font_weight;
+        next.text_color.clone_from(&self.draft.text_color);
+        next.background_color
+            .clone_from(&self.draft.background_color);
+        next.background_opacity = self.draft.background_opacity;
+        next.subtitle_offset_ms = self.draft.subtitle_offset_ms;
+        next.always_on_top = self.draft.always_on_top;
+        next.click_through = self.draft.click_through;
+        let _ = self.services.update_settings(next);
     }
 
     fn sync_draft_to_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -392,6 +442,8 @@ impl SettingsView {
                 self.draft.browser_profile.clone(),
             ),
             (&self.cookie_file_input, self.draft.cookie_file.clone()),
+            (&self.llm_endpoint_input, self.draft.llm_endpoint.clone()),
+            (&self.llm_model_input, self.draft.llm_model.clone()),
         ];
         for (input, value) in updates {
             if input.read(cx).value() != value {
@@ -516,6 +568,62 @@ impl SettingsView {
                     }
                     Some(Err(error)) => this.set_banner(BannerTone::Danger, error),
                     None => this.set_banner(BannerTone::Danger, "Model removal stopped."),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn check_app_update(&mut self, cx: &mut Context<Self>) {
+        if self.checking_app_update {
+            return;
+        }
+        self.checking_app_update = true;
+        let services = self.services.clone();
+        self.spawn_backend(
+            async move { services.check_app_update().await },
+            cx,
+            |this, out, _| {
+                this.checking_app_update = false;
+                match out {
+                    Some(Ok(Some(info))) => {
+                        let version = info.version.clone();
+                        this.app_update = Some(info);
+                        this.set_banner(
+                            BannerTone::Info,
+                            format!("Kaigai v{version} is available."),
+                        );
+                    }
+                    Some(Ok(None)) => {
+                        this.app_update = None;
+                        this.set_banner(BannerTone::Success, "Kaigai is up to date.");
+                    }
+                    Some(Err(error)) => this.set_banner(BannerTone::Danger, error),
+                    None => this.set_banner(BannerTone::Danger, "Update check stopped."),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn test_local_llm(&mut self, cx: &mut Context<Self>) {
+        if self.testing_llm {
+            return;
+        }
+        self.sync_inputs_to_draft(cx);
+        self.testing_llm = true;
+        let services = self.services.clone();
+        let endpoint = self.draft.llm_endpoint.clone();
+        let model = self.draft.llm_model.clone();
+        self.spawn_backend(
+            async move { services.test_local_llm(&endpoint, &model).await },
+            cx,
+            |this, out, _| {
+                this.testing_llm = false;
+                match out {
+                    Some(Ok(message)) => this.set_banner(BannerTone::Success, message),
+                    Some(Err(error)) => this.set_banner(BannerTone::Danger, error),
+                    None => this.set_banner(BannerTone::Danger, "Local LLM test stopped."),
                 }
             },
         );
@@ -865,10 +973,12 @@ impl SettingsView {
 
         let lang_idx = index_of(&LANGUAGES, &self.draft.source_language);
         let task_idx = index_of(&TASKS, &self.draft.task);
+        let translation_idx = index_of(&TRANSLATION_BACKENDS, &self.draft.translation_backend);
         let caption_idx = index_of(&CAPTION_MODES, &self.draft.caption_mode);
         let chunk_idx = index_of(&CHUNK_MODES, &self.draft.chunk_mode);
         let vad_idx = index_of(&VAD_LEVELS, &self.draft.vad_sensitivity);
         let turbo_translate_warning = self.draft.task == "translate"
+            && self.draft.translation_backend != "local_llm"
             && active_info.is_some_and(|info| !info.supports_translate);
 
         v_flex()
@@ -919,11 +1029,64 @@ impl SettingsView {
                             .when(turbo_translate_warning, |row| {
                                 row.child(
                                     ui::Alert::new(lumi.warning).body(
-                                        "The active Turbo model is distilled for transcription only and cannot translate to English. Switch to Medium (Q5_0), Large v2 (Q5_0), or Large v3 (Q5_0).",
+                                        "The active Turbo model is distilled for transcription only. Switch to Medium (Q5_0) / Large v2/v3 (Q5_0), or select Local LLM (2-stage) below to translate Turbo's output locally.",
                                     ),
                                 )
                             }),
                     )
+                    .when(self.draft.task == "translate", |section| {
+                        section
+                            .child(
+                                ui::FieldRow::horizontal("Translation engine")
+                                    .hint("2-stage pairs Whisper transcription with a local OpenAI-compatible model (TranslateGemma, PLaMo-2-Translate, Qwen3 via Ollama or llama-server).")
+                                    .child(
+                                        ui::SegmentedControl::new(
+                                            "translation-backend",
+                                            &TRANSLATION_BACKENDS.map(|(_, label)| label),
+                                            translation_idx,
+                                        )
+                                        .on_select(cx.listener(|this, &idx: &usize, _, cx| {
+                                            this.draft.translation_backend =
+                                                TRANSLATION_BACKENDS[idx].0.into();
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
+                            .when(self.draft.translation_backend == "local_llm", |section| {
+                                section.child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap_2p5()
+                                        .child(
+                                            div()
+                                                .grid()
+                                                .grid_cols(2)
+                                                .gap_3()
+                                                .child(
+                                                    ui::InputField::new(&self.llm_endpoint_input)
+                                                        .label("Local OpenAI endpoint"),
+                                                )
+                                                .child(
+                                                    ui::InputField::new(&self.llm_model_input)
+                                                        .label("Model name"),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex().gap_2().child(
+                                                ui::Button::secondary(
+                                                    "test-local-llm",
+                                                    "Test local LLM",
+                                                )
+                                                .sm()
+                                                .busy(self.testing_llm.then_some("Testing…"))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.test_local_llm(cx);
+                                                })),
+                                            ),
+                                        ),
+                                )
+                            })
+                    })
                     .child(
                         ui::FieldRow::horizontal("Caption mode")
                             .hint("Stable waits for natural pauses; Live shows rolling drafts sooner.")
@@ -1079,6 +1242,7 @@ impl SettingsView {
                             )
                             .on_select(cx.listener(|this, &idx: &usize, _, cx| {
                                 this.draft.font_family = FONT_PRESETS[idx].0.into();
+                                this.apply_live_appearance(cx);
                                 cx.notify();
                             })),
                         ),
@@ -1117,6 +1281,7 @@ impl SettingsView {
                                         cx.listener(|this, _, _, cx| {
                                             this.draft.background_opacity =
                                                 (this.draft.background_opacity - 0.1).clamp(0.0, 1.0);
+                                            this.apply_live_appearance(cx);
                                             cx.notify();
                                         }),
                                     ))
@@ -1125,6 +1290,7 @@ impl SettingsView {
                                         cx.listener(|this, _, _, cx| {
                                             this.draft.background_opacity =
                                                 (this.draft.background_opacity + 0.1).clamp(0.0, 1.0);
+                                            this.apply_live_appearance(cx);
                                             cx.notify();
                                         }),
                                     )),
@@ -1146,17 +1312,22 @@ impl SettingsView {
                                 ui::Toggle::new("always-on-top", self.draft.always_on_top)
                                     .on_change(cx.listener(|this, &checked, _, cx| {
                                         this.draft.always_on_top = checked;
+                                        this.apply_live_appearance(cx);
                                         cx.notify();
                                     })),
                             ),
                     )
                     .child(
                         ui::FieldRow::horizontal("Click through while live")
-                            .hint("Let mouse clicks pass straight through the captions onto the video.")
+                            .hint(format!(
+                                "Let mouse clicks pass straight through captions. Press {} anytime to lock or unlock.",
+                                hotkeys::LOCK_SHORTCUT_LABEL
+                            ))
                             .child(
                                 ui::Toggle::new("click-through", self.draft.click_through)
                                     .on_change(cx.listener(|this, &checked, _, cx| {
                                         this.draft.click_through = checked;
+                                        this.apply_live_appearance(cx);
                                         cx.notify();
                                     })),
                             ),
@@ -1482,6 +1653,66 @@ impl SettingsView {
                     }),
             )
             .child(
+                ui::Section::new("Application updates & transcript")
+                    .child(
+                        ui::FieldRow::horizontal("Kaigai updates")
+                            .hint(concat!("Installed version: v", env!("CARGO_PKG_VERSION")))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        ui::Button::secondary(
+                                            "check-app-update",
+                                            "Check for updates",
+                                        )
+                                        .sm()
+                                        .busy(self.checking_app_update.then_some("Checking…"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.check_app_update(cx);
+                                        })),
+                                    )
+                                    .when_some(self.app_update.as_ref(), |row, info| {
+                                        let url = info.release_url.clone();
+                                        row.child(
+                                            ui::Button::primary(
+                                                "open-app-release",
+                                                format!("Download v{}", info.version),
+                                            )
+                                            .sm()
+                                            .icon(IconName::ExternalLink)
+                                            .on_click(move |_, _, _| {
+                                                platform::open_url(&url);
+                                            }),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        ui::FieldRow::horizontal("Session transcript")
+                            .hint("Export finalized subtitles from the active or most recent session.")
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        ui::Button::secondary("export-srt", "Export .srt")
+                                            .sm()
+                                            .disabled(self.services.last_caption().is_none())
+                                            .on_click(|_, _, cx| {
+                                                app::export_transcript(cx, true);
+                                            }),
+                                    )
+                                    .child(
+                                        ui::Button::secondary("export-txt", "Export .txt")
+                                            .sm()
+                                            .disabled(self.services.last_caption().is_none())
+                                            .on_click(|_, _, cx| {
+                                                app::export_transcript(cx, false);
+                                            }),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
                 ui::Section::new("Setup & reset")
                     .child(
                         ui::FieldRow::horizontal("Application logs")
@@ -1785,6 +2016,32 @@ impl Render for SettingsView {
                     ),
             )
     }
+}
+
+fn subscribe_inputs<const A: usize, const B: usize>(
+    cx: &mut Context<SettingsView>,
+    live_appearance: [&Entity<InputState>; A],
+    draft_only: [&Entity<InputState>; B],
+) -> Vec<Subscription> {
+    let mut subscriptions = Vec::with_capacity(A + B);
+    for input in live_appearance {
+        subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.sync_inputs_to_draft(cx);
+                this.apply_live_appearance(cx);
+                cx.notify();
+            }
+        }));
+    }
+    for input in draft_only {
+        subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.sync_inputs_to_draft(cx);
+                cx.notify();
+            }
+        }));
+    }
+    subscriptions
 }
 
 fn spawn_event_listener(
