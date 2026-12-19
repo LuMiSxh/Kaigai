@@ -256,13 +256,13 @@ fn start_platform_capture() -> Result<(SystemAudioCapture, Receiver<Vec<f32>>), 
     let config: cpal::StreamConfig = supported.clone().into();
     let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(64);
 
-    let err_fn = |error: cpal::StreamError| {
+    let err_fn = |error: cpal::Error| {
         tracing::warn!(%error, "system audio capture stream error");
     };
 
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => device.build_input_stream(
-            &config,
+            config,
             move |data: &[f32], _| {
                 let resampled = resample_interleaved_to_16khz_mono(data, channels, sample_rate);
                 if !resampled.is_empty() {
@@ -273,7 +273,7 @@ fn start_platform_capture() -> Result<(SystemAudioCapture, Receiver<Vec<f32>>), 
             None,
         ),
         cpal::SampleFormat::I16 => device.build_input_stream(
-            &config,
+            config,
             move |data: &[i16], _| {
                 let floats: Vec<f32> = data
                     .iter()

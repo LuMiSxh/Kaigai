@@ -9,10 +9,11 @@
 
 use std::{
     fs::File,
-    io::ErrorKind,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Stdio},
 };
+#[cfg(any(target_os = "macos", test))]
+use std::{io::ErrorKind, path::PathBuf};
 
 use crate::{
     paths::AppPaths,
