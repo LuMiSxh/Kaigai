@@ -157,6 +157,16 @@ pub(crate) fn launch(
         spawn_app_update_check(cx, services.clone(), backend);
     }
 
+    // AppKit's terminate path calls `exit()` without returning from `run()`, so
+    // join the pipeline worker here to drop Whisper's Metal resources before
+    // ggml's static destructor asserts in `ggml_metal_rsets_free`.
+    let quit_services = services.clone();
+    cx.on_app_quit(move |_| {
+        quit_services.shutdown();
+        async {}
+    })
+    .detach();
+
     if services.settings().onboarded {
         open_overlay(cx);
     } else {
@@ -165,7 +175,7 @@ pub(crate) fn launch(
 }
 
 pub(crate) fn quit_app(cx: &mut App) {
-    cx.global::<ShellState>().services.stop_session();
+    cx.global::<ShellState>().services.shutdown();
     cx.quit();
 }
 
