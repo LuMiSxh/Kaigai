@@ -1,0 +1,26 @@
+{
+  "name": "kaigai-companion",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Kaigai companion PWA: live subtitles from the desktop app on iPhone and iPad",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "dev": "vite dev --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.5.3",
+    "@sveltejs/ts-content-mapper": "^0.2.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@types/youtube": "^0.3.0",
+    "svelte": "^5.62.0",
+    "svelte-check": "^4.8.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  },
+  "packageManager": "pnpm@10.28.0"
+}

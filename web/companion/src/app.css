@@ -1,0 +1,67 @@
+/* Lumi palette, mirrored from crates/kaigai-app/src/theme.rs (dark). */
+:root {
+	--bg: #120e0d;
+	--surface: #191513;
+	--raised: #251f1c;
+	--border: rgb(217 205 198 / 0.1);
+	--border-strong: #7a6e6a;
+	--text: #f1ece9;
+	--muted: #b8aca8;
+	--accent: #e4b168;
+	--accent-fill: #e8a849;
+	--on-accent: #21120a;
+	--success: #bbd6a9;
+	--warning: #e7ca86;
+	--danger: #e5aaa2;
+	--danger-bg: #351916;
+	--radius: 14px;
+	--safe-top: env(safe-area-inset-top);
+	--safe-bottom: env(safe-area-inset-bottom);
+	--safe-left: env(safe-area-inset-left);
+	--safe-right: env(safe-area-inset-right);
+	color-scheme: dark;
+	font-family:
+		-apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Segoe UI', Roboto, system-ui, sans-serif;
+	-webkit-text-size-adjust: 100%;
+	-webkit-tap-highlight-color: transparent;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+	background: var(--bg);
+	color: var(--text);
+	overscroll-behavior: none;
+}
+
+button,
+input {
+	font: inherit;
+	color: inherit;
+}
+
+button {
+	cursor: pointer;
+	border: 0;
+	background: none;
+	touch-action: manipulation;
+}
+
+input {
+	/* ≥16px stops iOS Safari from zooming on focus. */
+	font-size: max(16px, 1rem);
+}
+
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}
