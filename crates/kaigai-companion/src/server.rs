@@ -20,7 +20,7 @@ use crate::{
     assets,
     config::CompanionConfig,
     pairing::{lan_ipv4, lan_ipv4s, mdns_hostname},
-    rtc::RtcTransport,
+    rtc::{RtcTransport, RtcTuning},
     session::{Channel, ChannelClosed, serve_client, tokens_match},
 };
 
@@ -75,6 +75,24 @@ impl CompanionServer {
         rtc_bind: SocketAddr,
         runtime: &Handle,
     ) -> Result<Self, String> {
+        Self::start_tuned(
+            services,
+            config,
+            ws_bind,
+            rtc_bind,
+            RtcTuning::default(),
+            runtime,
+        )
+    }
+
+    pub(crate) fn start_tuned(
+        services: AppServices,
+        config: &CompanionConfig,
+        ws_bind: SocketAddr,
+        rtc_bind: SocketAddr,
+        tuning: RtcTuning,
+        runtime: &Handle,
+    ) -> Result<Self, String> {
         let listener = std::net::TcpListener::bind(ws_bind).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
                 format!("companion port {} is already in use", ws_bind.port())
@@ -95,6 +113,7 @@ impl CompanionServer {
             services.clone(),
             config,
             rtc_bind,
+            tuning,
             mdns_hostname(),
             shutdown_rx.clone(),
         )?;

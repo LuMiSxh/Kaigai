@@ -2,7 +2,10 @@
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -11,7 +14,7 @@ use hmac::{Hmac, Mac};
 use kaigai_core::{paths::AppPaths, runtime::AppServices};
 use serde_json::Value;
 use sha2::Sha256;
-use tokio::{runtime::Handle, sync::mpsc};
+use tokio::{net::UdpSocket, runtime::Handle, sync::mpsc, time::timeout};
 use webrtc::{
     api::{APIBuilder, setting_engine::SettingEngine},
     data_channel::RTCDataChannel,
@@ -19,23 +22,38 @@ use webrtc::{
         RTCPeerConnection, configuration::RTCConfiguration,
         sdp::session_description::RTCSessionDescription,
     },
+    stun::{
+        agent::TransactionId,
+        attributes::ATTR_USERNAME,
+        integrity::MessageIntegrity,
+        message::{BINDING_REQUEST, Message},
+        textattrs::TextAttribute,
+    },
 };
 
+use super::RtcTuning;
 use crate::{CompanionConfig, CompanionServer, random::hex};
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const BROWSER_A: &str = "browserCredentialsA0123456789";
+const BROWSER_B: &str = "browserCredentialsB0123456789";
 const WAIT: Duration = Duration::from_secs(20);
 
 fn start_server(root: &std::path::Path) -> CompanionServer {
+    start_tuned_server(root, RtcTuning::default())
+}
+
+fn start_tuned_server(root: &std::path::Path, tuning: RtcTuning) -> CompanionServer {
     let config = CompanionConfig {
         token: TOKEN.into(),
         ..CompanionConfig::load(root).unwrap()
     };
-    CompanionServer::start_on(
+    CompanionServer::start_tuned(
         AppServices::new(AppPaths::from_root(root)),
         &config,
         SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        tuning,
         &Handle::current(),
     )
     .unwrap()
@@ -89,14 +107,12 @@ struct Browser {
 }
 
 impl Browser {
-    async fn connect(payload: &Value) -> Self {
+    /// `credentials` is the browser's ICE ufrag and pwd; it identifies the browser.
+    async fn connect(payload: &Value, credentials: &str) -> Self {
         let mut engine = SettingEngine::default();
         engine.set_include_loopback_candidate(true);
         // The browser sets its ICE ufrag and pwd to one same string.
-        engine.set_ice_credentials(
-            "browserCredentials0123456789".into(),
-            "browserCredentials0123456789".into(),
-        );
+        engine.set_ice_credentials(credentials.into(), credentials.into());
         let connection = APIBuilder::new()
             .with_setting_engine(engine)
             .build()
@@ -158,7 +174,7 @@ impl Browser {
 async fn correct_hmac_receives_hello() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path());
-    let mut browser = Browser::connect(&payload_of(&server)).await;
+    let mut browser = Browser::connect(&payload_of(&server), BROWSER_A).await;
     browser.answer_challenge(TOKEN).await;
     let hello = browser.next().await;
     assert_eq!(hello["type"], "hello");
@@ -172,12 +188,179 @@ async fn correct_hmac_receives_hello() {
 async fn wrong_hmac_is_told_unauthorized() {
     let dir = tempfile::tempdir().unwrap();
     let server = start_server(dir.path());
-    let mut browser = Browser::connect(&payload_of(&server)).await;
+    let mut browser = Browser::connect(&payload_of(&server), BROWSER_A).await;
     browser.answer_challenge("not-the-token").await;
     assert_eq!(
         browser.next().await,
         serde_json::json!({"type": "unauthorized"})
     );
     browser.connection.close().await.unwrap();
+    server.shutdown().await;
+}
+
+/// A binding request as a browser sends it: `<our ufrag>:<remote ufrag>`, signed with our password.
+pub(super) fn binding_request(local_ufrag: &str, remote_ufrag: &str, pwd: &str) -> Vec<u8> {
+    let mut message = Message::new();
+    message
+        .build(&[
+            Box::new(BINDING_REQUEST),
+            Box::new(TransactionId::new()),
+            Box::new(TextAttribute::new(
+                ATTR_USERNAME,
+                format!("{local_ufrag}:{remote_ufrag}"),
+            )),
+            Box::new(MessageIntegrity::new_short_term_integrity(pwd.to_owned())),
+        ])
+        .unwrap();
+    message.raw
+}
+
+/// A browser reduced to its ICE binding request: the desktop answers it only
+/// while the peer holds a slot.
+struct RawPeer {
+    socket: UdpSocket,
+    request: Vec<u8>,
+}
+
+impl RawPeer {
+    async fn new(payload: &Value, remote_ufrag: &str) -> Self {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = payload["p"].as_u64().unwrap();
+        socket
+            .connect((Ipv4Addr::LOCALHOST, u16::try_from(port).unwrap()))
+            .await
+            .unwrap();
+        let request = binding_request(
+            payload["u"].as_str().unwrap(),
+            remote_ufrag,
+            payload["w"].as_str().unwrap(),
+        );
+        Self { socket, request }
+    }
+
+    async fn answered_within(&self, window: Duration) -> bool {
+        self.socket.send(&self.request).await.unwrap();
+        timeout(window, self.socket.recv(&mut [0_u8; 1500]))
+            .await
+            .is_ok()
+    }
+
+    async fn wait_until_answered(&self) {
+        timeout(WAIT, async {
+            while !self.answered_within(Duration::from_millis(200)).await {}
+        })
+        .await
+        .expect("the desktop never answered");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fifth_peer_is_refused_while_four_hold_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_tuned_server(
+        dir.path(),
+        RtcTuning {
+            handshake_timeout: Duration::from_secs(5),
+            ..RtcTuning::default()
+        },
+    );
+    let payload = payload_of(&server);
+    let mut holders = Vec::new();
+    for index in 0..4 {
+        let peer = RawPeer::new(&payload, &format!("holder{index}")).await;
+        peer.wait_until_answered().await;
+        holders.push(peer);
+    }
+    let fifth = RawPeer::new(&payload, "fifth").await;
+    // Silence for 2 s of repeated requests is refusal, not a slow peer setup:
+    // the holders only lose their slots when the handshake timeout ends.
+    for _ in 0..20 {
+        assert!(!fifth.answered_within(Duration::from_millis(100)).await);
+    }
+    fifth.wait_until_answered().await;
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unauthenticated_peer_loses_its_slot_after_the_handshake_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_tuned_server(
+        dir.path(),
+        RtcTuning {
+            max_peers: 1,
+            handshake_timeout: Duration::from_millis(300),
+            ..RtcTuning::default()
+        },
+    );
+    let payload = payload_of(&server);
+    RawPeer::new(&payload, "stalled")
+        .await
+        .wait_until_answered()
+        .await;
+    RawPeer::new(&payload, "next")
+        .await
+        .wait_until_answered()
+        .await;
+    server.shutdown().await;
+}
+
+/// Relays UDP between a browser and the desktop until `cut` is set, like a
+/// phone that drops off the Wi-Fi without closing anything. Returns the port
+/// the browser must connect to.
+async fn lossy_relay(desktop: SocketAddr, cut: Arc<AtomicBool>) -> u16 {
+    let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let back = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    back.connect(desktop).await.unwrap();
+    let port = front.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut from_browser, mut from_desktop) = (vec![0_u8; 2048], vec![0_u8; 2048]);
+        let mut browser = None;
+        loop {
+            tokio::select! {
+                Ok((len, from)) = front.recv_from(&mut from_browser) => {
+                    browser = Some(from);
+                    if !cut.load(Ordering::SeqCst) {
+                        let _ = back.send(&from_browser[..len]).await;
+                    }
+                }
+                Ok(len) = back.recv(&mut from_desktop) => {
+                    if let (false, Some(browser)) = (cut.load(Ordering::SeqCst), browser) {
+                        let _ = front.send_to(&from_desktop[..len], browser).await;
+                    }
+                }
+            }
+        }
+    });
+    port
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_that_goes_silent_after_authenticating_loses_its_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_tuned_server(
+        dir.path(),
+        RtcTuning {
+            max_peers: 1,
+            ice_disconnected: Duration::from_millis(100),
+            ice_failed: Duration::from_millis(200),
+            ..RtcTuning::default()
+        },
+    );
+    let cut = Arc::new(AtomicBool::new(false));
+    let mut relayed = payload_of(&server);
+    relayed["p"] = lossy_relay(server.rtc_local_addr().unwrap(), Arc::clone(&cut))
+        .await
+        .into();
+    let mut stale = Browser::connect(&relayed, BROWSER_A).await;
+    stale.answer_challenge(TOKEN).await;
+    assert_eq!(stale.next().await["type"], "hello");
+
+    // Short ICE timeouts keep the test fast; the ICE loop ticks at the
+    // smallest of them.
+    cut.store(true, Ordering::SeqCst);
+
+    let mut next = Browser::connect(&payload_of(&server), BROWSER_B).await;
+    next.answer_challenge(TOKEN).await;
+    assert_eq!(next.next().await["type"], "hello");
     server.shutdown().await;
 }

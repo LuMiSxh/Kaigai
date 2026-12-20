@@ -23,7 +23,7 @@ use webrtc::{
 };
 
 use super::{
-    auth,
+    RtcTuning, auth,
     mux::{Incoming, LocalIce},
 };
 use crate::{
@@ -32,8 +32,6 @@ use crate::{
 };
 
 const DATA_CHANNEL_LABEL: &str = "kaigai";
-/// From the first binding request to a successful authentication.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a rejected browser gets to read `unauthorized` before teardown.
 const REJECT_GRACE: Duration = Duration::from_secs(2);
 const NONCE_BYTES: usize = 32;
@@ -46,6 +44,7 @@ pub(crate) struct PeerContext {
     pub(crate) certificate: RTCCertificate,
     pub(crate) ice: LocalIce,
     pub(crate) token: String,
+    pub(crate) tuning: RtcTuning,
     pub(crate) services: AppServices,
     pub(crate) shutdown: watch::Receiver<bool>,
 }
@@ -97,7 +96,7 @@ async fn session(
     inbound: mpsc::Receiver<Inbound>,
 ) -> Result<(), String> {
     let handshake = handshake(context, connection, addr, remote_ufrag, link_rx, inbound);
-    let mut channel = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+    let mut channel = tokio::time::timeout(context.tuning.handshake_timeout, handshake)
         .await
         .map_err(|_| "handshake timed out".to_owned())??;
     tracing::info!(%addr, "companion WebRTC client authenticated");
@@ -206,6 +205,13 @@ async fn build_connection(
     engine.set_lite(true);
     engine.set_udp_network(UDPNetwork::Muxed(udp));
     engine.set_network_types(vec![NetworkType::Udp4]);
+    // The browser's ICE consent checks are the liveness signal: silence
+    // fails the connection, which ends the peer and frees its slot.
+    engine.set_ice_timeouts(
+        Some(context.tuning.ice_disconnected),
+        Some(context.tuning.ice_failed),
+        None,
+    );
     // Candidates are never advertised, but the agent needs one to pair with
     // the browser's address, also on a machine without another interface.
     engine.set_include_loopback_candidate(true);

@@ -79,6 +79,10 @@
 //!   answer is never transmitted).
 //! - At most 4 peers at once; a peer that is not authenticated within 10 s is
 //!   dropped. Only the data channel labelled `kaigai` is served.
+//! - A connected peer that sends nothing (not even ICE consent checks) for 5 s
+//!   is disconnected, and for 15 s is failed: the peer is then closed and its
+//!   slot freed. A browser that merely loses Wi-Fi for a few seconds recovers
+//!   from the disconnected state.
 //!
 //! # `DataChannel` handshake (JSON text messages)
 //!
@@ -118,7 +122,29 @@ use crate::{config::CompanionConfig, pairing::PairingPayload, session::wait_for_
 use mux::{LocalIce, UdpMux};
 use peer::PeerContext;
 
-const MAX_PEERS: usize = 4;
+/// Limits of the transport; the defaults are the contract documented above.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RtcTuning {
+    pub(crate) max_peers: usize,
+    /// From the first binding request to a successful authentication.
+    pub(crate) handshake_timeout: Duration,
+    /// Silence from the browser after which ICE reports the peer disconnected.
+    pub(crate) ice_disconnected: Duration,
+    /// Further silence after which ICE fails and the peer is closed.
+    pub(crate) ice_failed: Duration,
+}
+
+impl Default for RtcTuning {
+    fn default() -> Self {
+        Self {
+            max_peers: 4,
+            handshake_timeout: Duration::from_secs(10),
+            ice_disconnected: Duration::from_secs(5),
+            ice_failed: Duration::from_secs(10),
+        }
+    }
+}
+
 /// How long peers get to close on shutdown before they are cut off.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
@@ -139,6 +165,7 @@ impl RtcTransport {
         services: AppServices,
         config: &CompanionConfig,
         bind: SocketAddr,
+        tuning: RtcTuning,
         hostname: Option<String>,
         shutdown: watch::Receiver<bool>,
     ) -> Result<Self, String> {
@@ -160,6 +187,7 @@ impl RtcTransport {
             certificate,
             ice: ice.clone(),
             token: config.token.clone(),
+            tuning,
             services,
             shutdown: shutdown.clone(),
         });
@@ -209,7 +237,7 @@ async fn accept_loop(
             Some(_) = peers.join_next() => {}
             incoming = mux.next_peer() => {
                 let Some(incoming) = incoming else { break };
-                if peers.len() >= MAX_PEERS {
+                if peers.len() >= context.tuning.max_peers {
                     tracing::warn!(addr = %incoming.addr, "too many companion WebRTC peers");
                     incoming.mux.release();
                     continue;

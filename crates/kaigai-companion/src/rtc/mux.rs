@@ -98,7 +98,12 @@ impl Shared {
 #[async_trait]
 impl UDPMuxWriter for Shared {
     async fn register_conn_for_address(&self, conn: &UDPMuxConn, addr: SocketAddr) {
-        self.state().by_addr.insert(addr, conn.clone());
+        let mut state = self.state();
+        // A connection that was released while its address was being added
+        // must not leave a route behind: it would blackhole that address.
+        if !conn.is_closed() && state.by_ufrag.contains_key(conn.key()) {
+            state.by_addr.insert(addr, conn.clone());
+        }
     }
 
     async fn send_to(&self, buf: &[u8], target: &SocketAddr) -> Result<usize, Error> {
@@ -291,18 +296,13 @@ impl PeerMux {
 
     /// Forgets the peer and closes its connection; safe to call repeatedly.
     pub(crate) fn release(&self) {
-        let conn = {
-            let mut state = self.shared.state();
-            state.announced.remove(&self.remote_ufrag);
-            let conn = state.by_ufrag.remove(&self.remote_ufrag);
-            if let Some(conn) = &conn {
-                for addr in conn.get_addresses() {
-                    state.by_addr.remove(&addr);
-                }
+        let mut state = self.shared.state();
+        state.announced.remove(&self.remote_ufrag);
+        if let Some(conn) = state.by_ufrag.remove(&self.remote_ufrag) {
+            for addr in conn.get_addresses() {
+                state.by_addr.remove(&addr);
             }
-            conn
-        };
-        if let Some(conn) = conn {
+            // Closed under the lock so that register_conn_for_address sees it.
             conn.close();
         }
     }
@@ -323,5 +323,76 @@ impl UDPMux for PeerMux {
 
     async fn remove_conn_by_ufrag(&self, _ufrag: &str) {
         self.release();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rtc::tests::binding_request;
+
+    const UFRAG: &str = "localUfrag0123456";
+    const PWD: &str = "localPassword0123456789abcdefghi";
+
+    fn local() -> LocalIce {
+        LocalIce {
+            ufrag: UFRAG.into(),
+            pwd: PWD.into(),
+        }
+    }
+
+    #[test]
+    fn only_a_request_for_our_ufrag_signed_with_our_password_is_authentic() {
+        let authentic = binding_request(UFRAG, "remote", PWD);
+        assert_eq!(
+            authentic_remote_ufrag(&authentic, &local()).as_deref(),
+            Some("remote")
+        );
+
+        let rejected = [
+            (
+                "unknown local ufrag",
+                binding_request("other", "remote", PWD),
+            ),
+            (
+                "wrong password",
+                binding_request(UFRAG, "remote", "wrongPassword0123456789abcdefghi"),
+            ),
+            ("empty remote ufrag", binding_request(UFRAG, "", PWD)),
+            (
+                "oversized remote ufrag",
+                binding_request(UFRAG, &"r".repeat(MAX_REMOTE_UFRAG_LEN + 1), PWD),
+            ),
+            ("not stun", b"hello, definitely not stun".to_vec()),
+            ("truncated stun", authentic[..authentic.len() - 3].to_vec()),
+        ];
+        for (name, packet) in rejected {
+            assert_eq!(authentic_remote_ufrag(&packet, &local()), None, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn registering_an_address_after_release_leaves_no_route() {
+        let (_stop, stop_rx) = watch::channel(false);
+        let mut mux = UdpMux::bind(([127, 0, 0, 1], 0).into(), local(), stop_rx).unwrap();
+        let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        client
+            .send_to(&binding_request(UFRAG, "remote", PWD), mux.local_addr())
+            .unwrap();
+        let incoming = mux.next_peer().await.unwrap();
+        // Creates the connection the peer's ICE agent would ask for.
+        Arc::clone(&incoming.mux).get_conn("").await.unwrap();
+        let conn = incoming.mux.conn.get().unwrap().clone();
+
+        incoming.mux.release();
+        let late: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        incoming
+            .mux
+            .shared
+            .register_conn_for_address(&conn, late)
+            .await;
+
+        assert!(incoming.mux.shared.conn_for_addr(late).is_none());
+        assert!(incoming.mux.shared.state().by_addr.is_empty());
     }
 }
