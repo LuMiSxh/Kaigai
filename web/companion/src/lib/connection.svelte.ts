@@ -6,12 +6,17 @@ import {
 	type ServerMessage,
 	type SessionStatus
 } from './protocol';
+import { consumeLinkHash, forgetPairing, loadPairing, loadToken, saveToken, type Pairing } from './pairing.ts';
+import { openWebSocket, type CloseReason, type Transport, type TransportEvents } from './transport.ts';
+import { openWebRtc } from './webrtc.ts';
 
-const TOKEN_KEY = 'kaigai.token';
 // VOD sync looks cues up by media time, so keep a whole stream's worth.
 const MAX_HISTORY = 20_000;
 const RETRY_MIN_MS = 500;
 const RETRY_MAX_MS = 8000;
+
+/** How this page reaches the desktop; 'none' means there is nothing to connect with yet. */
+export type Route = 'webrtc' | 'websocket' | 'none';
 
 export type LinkState = 'connecting' | 'online' | 'offline' | 'unauthorized';
 
@@ -28,17 +33,8 @@ const DEFAULT_APPEARANCE: Appearance = {
 	backgroundOpacity: 0.55
 };
 
-/** Pairing token: taken from `#token=` (QR link) once, then remembered. */
-function resolveToken(): string {
-	const hash = new URLSearchParams(location.hash.slice(1));
-	const fromLink = hash.get('token');
-	if (fromLink) {
-		localStorage.setItem(TOKEN_KEY, fromLink);
-		history.replaceState(null, '', location.pathname + location.search);
-		return fromLink;
-	}
-	return localStorage.getItem(TOKEN_KEY) ?? '';
-}
+/** GitHub Pages cannot reach the desktop's plain ws:// server from HTTPS, so it only pairs over WebRTC. */
+const onGithubPages = () => location.hostname.endsWith('.github.io');
 
 /** Live link to the desktop app's companion server. */
 export class Connection {
@@ -55,14 +51,20 @@ export class Connection {
 	processedMs = $state(0);
 	latencyMs = $state(0);
 
-	#socket: WebSocket | null = null;
+	route = $state<Route>('none');
+	pairing = $state.raw<Pairing | null>(null);
+	/** Why the last scanned pairing link was rejected. */
+	pairNotice = $state<string | null>(null);
+
+	#transport: Transport | null = null;
 	#retryMs = RETRY_MIN_MS;
 	#retryTimer: ReturnType<typeof setTimeout> | undefined;
 	#token = '';
 	#closed = false;
 
 	start() {
-		this.#token = resolveToken();
+		this.pairNotice = consumeLinkHash();
+		this.#select();
 		this.#closed = false;
 		this.#open();
 		document.addEventListener('visibilitychange', this.#onVisible);
@@ -72,65 +74,83 @@ export class Connection {
 		this.#closed = true;
 		clearTimeout(this.#retryTimer);
 		document.removeEventListener('visibilitychange', this.#onVisible);
-		this.#socket?.close();
+		this.#transport?.close();
 	}
 
 	send(message: ClientMessage) {
-		if (this.#socket?.readyState === WebSocket.OPEN) {
-			this.error = null;
-			this.#socket.send(JSON.stringify(message));
-		}
+		if (this.#transport?.send(JSON.stringify(message))) this.error = null;
 	}
 
+	/** Manual pairing code for the WebSocket route. */
 	setToken(token: string) {
 		this.#token = token.trim();
-		localStorage.setItem(TOKEN_KEY, this.#token);
+		saveToken(this.#token);
+		this.reconnect();
+	}
+
+	forgetPairing() {
+		forgetPairing();
 		this.reconnect();
 	}
 
 	reconnect() {
 		clearTimeout(this.#retryTimer);
 		this.#retryMs = RETRY_MIN_MS;
-		this.#socket?.close();
+		this.#transport?.close();
+		this.#select();
 		this.#open();
+	}
+
+	#select() {
+		this.pairing = loadPairing();
+		this.#token = loadToken();
+		this.route = this.pairing ? 'webrtc' : onGithubPages() ? 'none' : 'websocket';
 	}
 
 	// iOS suspends background tabs and silently kills their sockets.
 	#onVisible = () => {
-		if (document.visibilityState === 'visible' && this.link !== 'online') this.reconnect();
+		if (document.visibilityState === 'visible' && this.link !== 'online' && this.link !== 'unauthorized') this.reconnect();
 	};
 
 	#open() {
-		const url = new URL('ws', document.baseURI);
-		url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-		url.searchParams.set('token', this.#token);
+		const { route, pairing } = this;
+		if (route === 'none' || (route === 'websocket' && !this.#token)) {
+			this.link = 'unauthorized';
+			return;
+		}
 		this.link = 'connecting';
-		const socket = new WebSocket(url);
-		this.#socket = socket;
+		const events: TransportEvents = {
+			opened: () => {
+				this.#retryMs = RETRY_MIN_MS;
+			},
+			message: (text) => {
+				try {
+					this.#handle(JSON.parse(text) as ServerMessage);
+				} catch (error) {
+					console.warn('bad companion message', error);
+				}
+			},
+			closed: (reason) => this.#onClosed(reason)
+		};
+		this.#transport = route === 'webrtc' && pairing ? openWebRtc(pairing, events) : openWebSocket(this.#token, events);
+	}
 
-		socket.onopen = () => {
-			this.#retryMs = RETRY_MIN_MS;
-		};
-		socket.onmessage = (event) => {
-			try {
-				this.#handle(JSON.parse(event.data as string) as ServerMessage);
-			} catch (error) {
-				console.warn('bad companion message', error);
-			}
-		};
-		socket.onclose = (event) => {
-			if (this.#socket !== socket) return;
-			this.#socket = null;
-			// 4401: token rejected — retrying with the same token is pointless.
-			if (event.code === 4401) {
-				this.link = 'unauthorized';
-				return;
-			}
-			this.link = 'offline';
-			if (this.#closed) return;
-			this.#retryTimer = setTimeout(() => this.#open(), this.#retryMs);
-			this.#retryMs = Math.min(this.#retryMs * 2, RETRY_MAX_MS);
-		};
+	#onClosed(reason: CloseReason) {
+		this.#transport = null;
+		// Retrying with rejected credentials is pointless.
+		if (reason === 'unauthorized') {
+			this.link = 'unauthorized';
+			return;
+		}
+		this.link = 'offline';
+		if (this.#closed) return;
+		this.#retryTimer = setTimeout(() => this.#open(), this.#retryMs);
+		this.#retryMs = Math.min(this.#retryMs * 2, RETRY_MAX_MS);
+	}
+
+	#append(added: ArrivedCue[]) {
+		const next = [...this.cues, ...added];
+		this.cues = next.length > MAX_HISTORY ? next.slice(-MAX_HISTORY) : next;
 	}
 
 	#handle(message: ServerMessage) {
@@ -148,6 +168,9 @@ export class Connection {
 				this.cues = message.history.map((cue) => ({ ...cue, arrivedAt: now }));
 				this.partial = null;
 				break;
+			case 'history':
+				this.#append(message.cues.map((cue) => ({ ...cue, arrivedAt: now })));
+				break;
 			case 'status':
 				this.status = message.status;
 				this.streamUrl = message.streamUrl;
@@ -159,8 +182,7 @@ export class Connection {
 				break;
 			case 'subtitle': {
 				const { startMs, endMs, text } = message;
-				const next = [...this.cues, { startMs, endMs, text, arrivedAt: now }];
-				this.cues = next.length > MAX_HISTORY ? next.slice(-MAX_HISTORY) : next;
+				this.#append([{ startMs, endMs, text, arrivedAt: now }]);
 				this.partial = null;
 				this.captionVisible = true;
 				break;

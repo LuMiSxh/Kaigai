@@ -17,6 +17,15 @@
 		if (!open && dialog.open) dialog.close();
 	});
 
+	const pairedHosts = $derived(
+		conn.pairing ? [...conn.pairing.hosts, ...(conn.pairing.hostname ? [conn.pairing.hostname] : [])].join(', ') : ''
+	);
+
+	function forget() {
+		conn.forgetPairing();
+		open = false;
+	}
+
 	function saveToken(event: SubmitEvent) {
 		event.preventDefault();
 		if (!token.trim()) return;
@@ -50,12 +59,19 @@
 
 		<section class="info">
 			<p><span>Desktop</span><span>{conn.desktopVersion ? `Kaigai ${conn.desktopVersion}` : '—'}</span></p>
-			<p><span>Connection</span><span>{secure ? 'HTTPS · offline cache on' : 'HTTP · no offline cache'}</span></p>
+			<p><span>Connection</span><span>{conn.route === 'webrtc' ? 'Direct WebRTC' : 'Local network'}</span></p>
+			{#if conn.pairing}
+				<p><span>Paired desktop</span><span class="hosts">{pairedHosts}</span></p>
+			{/if}
+			<p><span>Offline cache</span><span>{secure ? 'On' : 'Off (needs HTTPS)'}</span></p>
 			{#if !standalone}
 				<p class="hint">Tip: tap <strong>Share → Add to Home Screen</strong> to use Kaigai like an app.</p>
 			{/if}
 		</section>
 
+		{#if conn.route === 'webrtc'}
+			<button class="forget" onclick={forget}>Forget pairing</button>
+		{:else if conn.route === 'websocket'}
 		<form class="pair" onsubmit={saveToken}>
 			<label for="token">Pairing code</label>
 			<div>
@@ -63,6 +79,7 @@
 				<button type="submit" disabled={!token.trim()}>Pair</button>
 			</div>
 		</form>
+		{/if}
 	</div>
 </dialog>
 
@@ -183,6 +200,18 @@
 	.info .hint {
 		display: block;
 		color: var(--muted);
+	}
+	.info .hosts {
+		text-align: right;
+		overflow-wrap: anywhere;
+		margin-left: 1rem;
+	}
+	.forget {
+		padding: 0.55rem 1rem;
+		border-radius: 10px;
+		background: var(--danger-bg);
+		color: var(--danger);
+		border: 1px solid var(--border);
 	}
 	.pair {
 		display: flex;

@@ -58,15 +58,30 @@
 
 	{#if conn.link === 'unauthorized'}
 		<div class="center">
-			<h1>Pair with Kaigai</h1>
-			<p>Open <strong>Kaigai → Settings → Companion</strong> on your desktop and scan the QR code, or enter the pairing code in Settings.</p>
-			<button class="primary" onclick={() => (settingsOpen = true)}>Enter pairing code</button>
+			{#if conn.route === 'websocket'}
+				<h1>Pair with Kaigai</h1>
+				<p>Open <strong>Kaigai → Settings → Companion</strong> on your desktop and scan the QR code, or enter the pairing code in Settings.</p>
+				<button class="primary" onclick={() => (settingsOpen = true)}>Enter pairing code</button>
+			{:else}
+				<h1>{conn.route === 'webrtc' ? 'Pairing expired' : 'Pair with Kaigai'}</h1>
+				{#if conn.pairNotice}
+					<p class="notice">{conn.pairNotice}</p>
+				{:else if conn.route === 'webrtc'}
+					<p class="notice">Pairing expired — scan the new QR code.</p>
+				{/if}
+				<p>
+					Open <strong>Kaigai</strong> on your Mac, then go to <strong>Settings → Access → Companion</strong> and scan the QR code
+					with your iPhone camera. Both devices need to be on the same Wi-Fi.
+				</p>
+			{/if}
 		</div>
 	{:else}
 		<SessionBar {conn} />
 
 		{#if conn.link === 'offline'}
-			<p class="banner">Can't reach Kaigai on your desktop. Reconnecting…</p>
+			<p class="banner">
+				Can't reach Kaigai on your desktop{conn.route === 'webrtc' ? ' — check that you are on the same Wi-Fi' : ''}. Reconnecting…
+			</p>
 		{/if}
 		{#if conn.error}
 			<p class="banner error">{conn.error}</p>
@@ -185,6 +200,10 @@
 	.center h1 {
 		color: var(--text);
 		font-size: 1.4rem;
+	}
+	.notice {
+		color: var(--danger);
+		font-weight: 600;
 	}
 	.primary {
 		margin-top: 0.5rem;

@@ -37,6 +37,7 @@ export type ServerMessage =
 			appearance: Appearance;
 			history: Cue[];
 	  }
+	| { type: 'history'; cues: Cue[] }
 	| { type: 'status'; status: SessionStatus; streamUrl: string | null }
 	| ({ type: 'subtitle' } & Cue)
 	| { type: 'partial'; stable: string; unstable: string; revision: number }
