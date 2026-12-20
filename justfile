@@ -12,6 +12,22 @@ default:
 run:
     cargo run -p kaigai-app
 
+# Run the companion PWA dev server; it proxies /ws to a running desktop app.
+[group('Development')]
+web-dev:
+    pnpm --dir web/companion dev
+
+# Build the companion PWA that the desktop app embeds and serves.
+[group('Development')]
+web-build:
+    pnpm --dir web/companion install --frozen-lockfile
+    pnpm --dir web/companion build
+
+# Type-check the companion PWA.
+[group('Checks')]
+check-web:
+    pnpm --dir web/companion check
+
 # Format Rust and Python sources.
 [group('Checks')]
 fmt:

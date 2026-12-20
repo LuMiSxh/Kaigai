@@ -1,6 +1,7 @@
 //! Kaigai native GPUI desktop application entry point.
 
 mod app;
+mod companion;
 mod hotkeys;
 mod platform;
 mod theme;
@@ -52,6 +53,7 @@ fn main() {
         return;
     }
 
+    let config_dir = paths.config_dir.clone();
     let prefs_path = paths.ui_prefs_path();
     let prefs = UiPreferences::load(&prefs_path);
     let services = AppServices::new(paths);
@@ -76,7 +78,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
-            app::launch(cx, &app_services, &backend, prefs, prefs_path);
+            app::launch(cx, &app_services, &backend, config_dir, prefs, prefs_path);
         });
 
     // Join any active Whisper worker before exit so GGML Metal contexts drop cleanly.

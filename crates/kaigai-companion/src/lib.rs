@@ -1,4 +1,14 @@
-//! Companion server streaming Kaigai subtitles to the companion PWA.
+//! LAN companion server: streams Kaigai's live subtitles to the companion PWA
+//! over WebSocket and serves the built PWA over plain HTTP.
 //!
-//! Work in progress: transport is being reworked to relay-less WebRTC
-//! (QR pairing, PWA hosted on GitHub Pages) with a plain LAN fallback.
+//! [`protocol`] holds the wire types and the pure event mapping, independent of
+//! the transport. [`server`] is the axum transport; a WebRTC transport can reuse
+//! the protocol unchanged.
+
+mod assets;
+pub mod config;
+pub mod protocol;
+pub mod server;
+
+pub use config::CompanionConfig;
+pub use server::CompanionServer;

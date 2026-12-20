@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(debug_assertions)]
 use crate::views::developer::DeveloperView;
 use crate::{
+    companion::Companion,
     hotkeys::{self, HotkeyCommand, HotkeyHandle},
     platform, theme,
     tray::{self, TrayCommand, TrayHandle},
@@ -61,6 +62,7 @@ const DEVELOPER_HEIGHT: f32 = 820.;
 pub(crate) struct ShellState {
     pub(crate) services: AppServices,
     pub(crate) backend: Handle,
+    pub(crate) companion: Companion,
     pub(crate) prefs_path: PathBuf,
     pub(crate) prefs: UiPreferences,
     pub(crate) dark: bool,
@@ -80,6 +82,7 @@ pub(crate) fn launch(
     cx: &mut App,
     services: &AppServices,
     backend: &Handle,
+    config_dir: PathBuf,
     prefs: UiPreferences,
     prefs_path: PathBuf,
 ) {
@@ -114,6 +117,7 @@ pub(crate) fn launch(
     cx.set_global(ShellState {
         services: services.clone(),
         backend: backend.clone(),
+        companion: Companion::launch(config_dir, services.clone(), backend.clone()),
         prefs_path,
         prefs,
         dark,
@@ -161,7 +165,8 @@ pub(crate) fn launch(
     // join the pipeline worker here to drop Whisper's Metal resources before
     // ggml's static destructor asserts in `ggml_metal_rsets_free`.
     let quit_services = services.clone();
-    cx.on_app_quit(move |_| {
+    cx.on_app_quit(move |cx| {
+        cx.global_mut::<ShellState>().companion.stop();
         quit_services.shutdown();
         async {}
     })
@@ -175,6 +180,7 @@ pub(crate) fn launch(
 }
 
 pub(crate) fn quit_app(cx: &mut App) {
+    cx.global_mut::<ShellState>().companion.stop();
     cx.global::<ShellState>().services.shutdown();
     cx.quit();
 }

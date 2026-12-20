@@ -11,4 +11,17 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+axum = { version = "0.8.9", features = ["ws"] }
+getrandom = "0.4.4"
 kaigai-core = { path = "../kaigai-core" }
+mime_guess = "2.0.5"
+rust-embed = "8.14.0"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+tempfile.workspace = true
+tokio-tungstenite = "0.30.0"

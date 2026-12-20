@@ -15,12 +15,14 @@ name = "kaigai"
 path = "src/main.rs"
 
 [dependencies]
+kaigai-companion = { path = "../kaigai-companion" }
 kaigai-core = { path = "../kaigai-core" }
 
 dirs = { workspace = true }
 gpui-kit = "1.0.0"
 global-hotkey = "0.11"
 image = { workspace = true }
+qrcode = { version = "0.15", default-features = false }
 raw-window-handle = "0.6"
 single-instance = "0.3"
 tokio = { workspace = true }
@@ -42,7 +44,7 @@ category = "Utility"
 authors = ["LuMiSxh"]
 out-dir = "../../target/packager"
 binaries-dir = "../../target/release"
-before-packaging-command = "cargo build --release -p kaigai-app"
+before-packaging-command = "pnpm --dir web/companion install --frozen-lockfile && pnpm --dir web/companion build && cargo build --release -p kaigai-app"
 resources = [
   "../kaigai-core/resources/bin/*",
   "../kaigai-core/resources/models/*",

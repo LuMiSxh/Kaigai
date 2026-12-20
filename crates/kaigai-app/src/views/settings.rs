@@ -26,9 +26,11 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::oneshot;
 
 use crate::{
-    app, hotkeys, platform,
+    app,
+    companion::Restart,
+    hotkeys, platform,
     theme::{ActiveLumi as _, Tone},
-    views::ui,
+    views::{qr, ui},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,6 +487,24 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    fn run_companion_restart(&self, restart: Option<Restart>, cx: &mut Context<Self>) {
+        if let Some(restart) = restart {
+            let (tx, rx) = oneshot::channel();
+            self.backend.spawn(async move {
+                let _ = tx.send(restart.run().await);
+            });
+            // The outcome belongs to the app, not this window: apply it even if
+            // the window closed meanwhile, then refresh the view if it is still open.
+            cx.spawn(async move |this, cx| {
+                let outcome = rx.await.ok();
+                cx.update(|cx| cx.global_mut::<app::ShellState>().companion.finish(outcome));
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     fn install_selected_model(&mut self, cx: &mut Context<Self>) {
@@ -1471,6 +1491,138 @@ impl SettingsView {
                                                 this.services.check_safari_cookie_access();
                                             cx.notify();
                                         })),
+                                ),
+                        ),
+                )
+            })
+            .child(Self::render_companion_section(cx))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "declarative GPUI render tree for the Companion settings section"
+    )]
+    fn render_companion_section(cx: &mut Context<Self>) -> impl IntoElement {
+        let lumi = cx.lumi();
+        let companion = &cx.global::<app::ShellState>().companion;
+        let enabled = companion.enabled();
+        let pairing_url = companion.pairing_url();
+        let no_network = companion.running() && pairing_url.is_none();
+        let error = companion.error().map(str::to_owned);
+        let restarting = companion.restarting();
+
+        ui::Section::new("Companion")
+            .description("Same Wi-Fi only. Your phone and this computer must be on the same network.")
+            .child(
+                ui::FieldRow::horizontal("Phone & tablet companion")
+                    .hint("Watch subtitles on your iPhone or iPad over your local Wi-Fi.")
+                    .child(ui::Toggle::new("companion-enabled", enabled)
+                        .disabled(restarting)
+                        .on_change(
+                        cx.listener(|this, &checked, _, cx| {
+                            let restart = cx
+                                .global_mut::<app::ShellState>()
+                                .companion
+                                .set_enabled(checked);
+                            this.run_companion_restart(restart, cx);
+                        }),
+                    )),
+            )
+            .when(restarting, |section| {
+                section.child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(lumi.text_muted)
+                        .child("Updating companion server…"),
+                )
+            })
+            .when(no_network, |section| {
+                section.child(
+                    ui::Alert::new(lumi.warning)
+                        .title("No network connection found")
+                        .body("Connect this computer to Wi-Fi, then turn the companion off and on again."),
+                )
+            })
+            .when_some(error, |section, error| {
+                section.child(
+                    ui::Alert::new(lumi.danger)
+                        .title("Companion server is not running")
+                        .body(error),
+                )
+            })
+            .when_some(pairing_url, |section, url| {
+                let qr_code = qr::qr_code(&url);
+                section.child(
+                    h_flex()
+                        .w_full()
+                        .items_start()
+                        .gap_4()
+                        .children(qr_code.map(|code| {
+                            div()
+                                .flex_none()
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(lumi.border)
+                                .overflow_hidden()
+                                .child(code)
+                        }))
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(lumi.text_muted)
+                                        .child("Scan with your iPhone camera to pair, or open the link on the phone."),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .truncate()
+                                        .child(url.clone()),
+                                )
+                                .child(
+                                    h_flex()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .child(
+                                            ui::Button::secondary("companion-copy", "Copy link")
+                                                .sm()
+                                                .icon(IconName::Copy)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                                        url.clone(),
+                                                    ));
+                                                    this.set_banner(
+                                                        BannerTone::Success,
+                                                        "Pairing link copied.",
+                                                    );
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            ui::Button::secondary(
+                                                "companion-regenerate",
+                                                "New pairing code",
+                                            )
+                                            .sm()
+                                            .icon(IconName::RefreshCw)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let restart = cx
+                                                    .global_mut::<app::ShellState>()
+                                                    .companion
+                                                    .regenerate_token();
+                                                if restart.is_some() {
+                                                    this.set_banner(
+                                                        BannerTone::Info,
+                                                        "Paired phones were signed out. Scan the new code.",
+                                                    );
+                                                }
+                                                this.run_companion_restart(restart, cx);
+                                            })),
+                                        ),
                                 ),
                         ),
                 )
