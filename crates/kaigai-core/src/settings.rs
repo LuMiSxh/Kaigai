@@ -155,11 +155,24 @@ pub struct SavedWindowBounds {
 
 /// GPUI-specific preferences kept separate from `settings.json` so pipeline
 /// settings stay backward-compatible and clean.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiPreferences {
     pub theme: ThemePreference,
     pub overlay_bounds: Option<SavedWindowBounds>,
+    /// When false the subtitle bar is not opened automatically, so Kaigai can
+    /// serve the phone companion without captions on this computer.
+    pub show_overlay: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::default(),
+            overlay_bounds: None,
+            show_overlay: true,
+        }
+    }
 }
 
 impl UiPreferences {
@@ -414,6 +427,15 @@ mod tests {
         assert_eq!(settings.model, "small");
         assert!(settings.onboarded);
         assert_eq!(settings.chunk_mode, "adaptive");
+    }
+
+    #[test]
+    fn ui_preferences_without_show_overlay_default_to_showing_it() {
+        let prefs: UiPreferences =
+            serde_json::from_str(r#"{"theme":"dark"}"#).expect("old preferences load");
+
+        assert_eq!(prefs.theme, ThemePreference::Dark);
+        assert!(prefs.show_overlay);
     }
 
     #[test]

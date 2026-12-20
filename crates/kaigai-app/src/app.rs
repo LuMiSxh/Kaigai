@@ -173,7 +173,7 @@ pub(crate) fn launch(
     .detach();
 
     if services.settings().onboarded {
-        open_overlay(cx);
+        restore_overlay(cx);
     } else {
         open_onboarding(cx);
     }
@@ -208,6 +208,30 @@ pub(crate) fn save_overlay_bounds(cx: &mut App, bounds: SavedWindowBounds) {
     shell.prefs.overlay_bounds = Some(bounds);
     if let Err(error) = shell.prefs.save(&shell.prefs_path) {
         tracing::warn!(%error, "could not persist overlay window bounds");
+    }
+}
+
+/// Opens the bar for automatic triggers (startup, onboarding, tray audio
+/// capture); explicit "Show Subtitle Bar" requests call [`open_overlay`].
+pub(crate) fn restore_overlay(cx: &mut App) {
+    if cx.global::<ShellState>().prefs.show_overlay {
+        open_overlay(cx);
+    }
+}
+
+/// Persists the choice and opens or closes the bar to match.
+pub(crate) fn set_show_overlay(cx: &mut App, show: bool) {
+    {
+        let shell = cx.global_mut::<ShellState>();
+        shell.prefs.show_overlay = show;
+        if let Err(error) = shell.prefs.save(&shell.prefs_path) {
+            tracing::warn!(%error, "could not save UI preferences");
+        }
+    }
+    if show {
+        open_overlay(cx);
+    } else if let Some(handle) = cx.global_mut::<ShellState>().overlay_window.take() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
 }
 
@@ -525,7 +549,7 @@ fn spawn_tray_listener(cx: &mut App, mut rx: mpsc::UnboundedReceiver<TrayCommand
             cx.update(|cx| match command {
                 TrayCommand::ShowOverlay => open_overlay(cx),
                 TrayCommand::StartSystemAudio => {
-                    open_overlay(cx);
+                    restore_overlay(cx);
                     let services = cx.global::<ShellState>().services.clone();
                     if let Err(error) = services.start_system_audio_session() {
                         tracing::warn!(%error, "could not start system audio capture from tray");

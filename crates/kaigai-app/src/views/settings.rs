@@ -1506,6 +1506,7 @@ impl SettingsView {
         let lumi = cx.lumi();
         let companion = &cx.global::<app::ShellState>().companion;
         let enabled = companion.enabled();
+        let show_overlay = cx.global::<app::ShellState>().prefs.show_overlay;
         let pairing_link = companion.pairing_link();
         let lan_url = companion.lan_url();
         let no_network = companion.running() && pairing_link.is_none();
@@ -1526,6 +1527,16 @@ impl SettingsView {
                                 .companion
                                 .set_enabled(checked);
                             this.run_companion_restart(restart, cx);
+                        }),
+                    )),
+            )
+            .child(
+                ui::FieldRow::horizontal("Show subtitles on this Mac")
+                    .hint("Turn off to use Kaigai only as a server for your phone. The tray's Show Subtitle Bar still opens the bar to start a session.")
+                    .child(ui::Toggle::new("companion-show-overlay", show_overlay).on_change(
+                        cx.listener(|_, &checked, _, cx| {
+                            app::set_show_overlay(cx, checked);
+                            cx.notify();
                         }),
                     )),
             )

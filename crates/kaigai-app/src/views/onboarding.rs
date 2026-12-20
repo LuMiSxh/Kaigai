@@ -209,7 +209,7 @@ impl OnboardingView {
             cx.notify();
             return;
         }
-        app::open_overlay(cx);
+        app::restore_overlay(cx);
         window.remove_window();
     }
 }
