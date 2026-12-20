@@ -1,6 +1,7 @@
-//! axum transport: `/ws` WebSocket plus the embedded PWA over HTTP.
+//! axum transport: `/ws` WebSocket plus the embedded PWA over HTTP, and the
+//! lifecycle of both this and the WebRTC transport.
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr};
 
 use axum::{
     Router,
@@ -11,22 +12,16 @@ use axum::{
     response::Response,
     routing::get,
 };
-use kaigai_core::{events::AppEvent, runtime::AppServices};
+use kaigai_core::runtime::AppServices;
 use serde::Deserialize;
-use tokio::{
-    runtime::Handle,
-    sync::{
-        broadcast::error::RecvError,
-        mpsc::{self, UnboundedSender},
-        watch,
-    },
-    task::JoinHandle,
-};
+use tokio::{runtime::Handle, sync::watch, task::JoinHandle};
 
 use crate::{
     assets,
     config::CompanionConfig,
-    protocol::{Appearance, ClientMessage, ServerMessage, hello, map_event},
+    pairing::{lan_ipv4, lan_ipv4s, mdns_hostname},
+    rtc::RtcTransport,
+    session::{Channel, ChannelClosed, serve_client, tokens_match},
 };
 
 /// WebSocket close code for a missing or wrong pairing token.
@@ -39,19 +34,22 @@ struct AppState {
     shutdown: watch::Receiver<bool>,
 }
 
-/// Running companion server; stops on [`Self::stop`], [`Self::shutdown`] or drop.
+/// Running companion server (WebSocket and WebRTC); stops on [`Self::stop`],
+/// [`Self::shutdown`] or drop.
 pub struct CompanionServer {
     addr: SocketAddr,
     token: String,
+    rtc: Option<RtcTransport>,
     shutdown: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
 }
 
 impl CompanionServer {
-    /// Binds `0.0.0.0:<config.port>` and serves on `runtime`.
+    /// Binds TCP `0.0.0.0:<config.port>` and UDP `0.0.0.0:<config.rtc_port>` and
+    /// serves on `runtime`.
     ///
     /// # Errors
-    /// Returns an error if the port cannot be bound.
+    /// Returns an error if a port cannot be bound.
     pub fn start(
         services: AppServices,
         config: &CompanionConfig,
@@ -59,27 +57,29 @@ impl CompanionServer {
     ) -> Result<Self, String> {
         Self::start_on(
             services,
+            config,
             SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.port)),
-            config.token.clone(),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, config.rtc_port)),
             runtime,
         )
     }
 
-    /// Like [`Self::start`] with an explicit bind address (port 0 picks a free port).
+    /// Like [`Self::start`] with explicit bind addresses (port 0 picks a free port).
     ///
     /// # Errors
-    /// Returns an error if the address cannot be bound.
+    /// Returns an error if an address cannot be bound.
     pub fn start_on(
         services: AppServices,
-        bind: SocketAddr,
-        token: String,
+        config: &CompanionConfig,
+        ws_bind: SocketAddr,
+        rtc_bind: SocketAddr,
         runtime: &Handle,
     ) -> Result<Self, String> {
-        let listener = std::net::TcpListener::bind(bind).map_err(|error| {
+        let listener = std::net::TcpListener::bind(ws_bind).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AddrInUse {
-                format!("companion port {} is already in use", bind.port())
+                format!("companion port {} is already in use", ws_bind.port())
             } else {
-                format!("cannot bind companion server to {bind}: {error}")
+                format!("cannot bind companion server to {ws_bind}: {error}")
             }
         })?;
         listener
@@ -89,10 +89,18 @@ impl CompanionServer {
             .local_addr()
             .map_err(|error| format!("cannot read companion address: {error}"))?;
 
+        let _guard = runtime.enter();
         let (shutdown, shutdown_rx) = watch::channel(false);
+        let rtc = RtcTransport::start(
+            services.clone(),
+            config,
+            rtc_bind,
+            mdns_hostname(),
+            shutdown_rx.clone(),
+        )?;
         let state = AppState {
             services,
-            token: token.clone(),
+            token: config.token.clone(),
             shutdown: shutdown_rx.clone(),
         };
         let app = Router::new()
@@ -100,7 +108,6 @@ impl CompanionServer {
             .fallback(assets::serve)
             .with_state(state);
 
-        let _guard = runtime.enter();
         let listener = tokio::net::TcpListener::from_std(listener)
             .map_err(|error| format!("cannot register companion socket: {error}"))?;
         let task = runtime.spawn(async move {
@@ -117,7 +124,8 @@ impl CompanionServer {
         tracing::info!(%addr, "companion server listening");
         Ok(Self {
             addr,
-            token,
+            token: config.token.clone(),
+            rtc: Some(rtc),
             shutdown,
             task: Some(task),
         })
@@ -128,30 +136,53 @@ impl CompanionServer {
         self.addr
     }
 
-    /// URLs to open on a phone; empty when no LAN address is found, since
-    /// loopback would be unreachable from the phone.
+    /// Address of the WebRTC UDP socket.
     #[must_use]
-    pub fn pairing_urls(&self) -> Vec<String> {
-        self.pairing_urls_via(lan_ipv4())
+    pub fn rtc_local_addr(&self) -> Option<SocketAddr> {
+        self.rtc.as_ref().map(RtcTransport::local_addr)
     }
 
-    fn pairing_urls_via(&self, lan: Option<Ipv4Addr>) -> Vec<String> {
+    /// The HTTPS link the QR code encodes (see [`crate::rtc`]); `None` when no
+    /// LAN address is found, since loopback would be unreachable from the phone.
+    #[must_use]
+    pub fn pairing_link(&self) -> Option<String> {
+        self.pairing_link_via(lan_ipv4s())
+    }
+
+    pub(crate) fn pairing_link_via(&self, hosts: Vec<Ipv4Addr>) -> Option<String> {
+        if hosts.is_empty() {
+            return None;
+        }
+        Some(self.rtc.as_ref()?.pairing(hosts).link())
+    }
+
+    /// Plain-HTTP URLs served by this machine for the same-Wi-Fi fallback;
+    /// empty when no LAN address is found.
+    #[must_use]
+    pub fn lan_urls(&self) -> Vec<String> {
+        self.lan_urls_via(lan_ipv4())
+    }
+
+    fn lan_urls_via(&self, lan: Option<Ipv4Addr>) -> Vec<String> {
         lan.map(|ip| format!("http://{ip}:{}/#token={}", self.addr.port(), self.token))
             .into_iter()
             .collect()
     }
 
-    /// Signals shutdown to the listener and every open socket.
+    /// Signals shutdown to both transports and every open client.
     pub fn stop(&self) {
         self.shutdown.send_replace(true);
     }
 
-    /// Stops the server and waits until the listener is released, so the port
-    /// can be bound again as soon as this returns.
+    /// Stops the server and waits until both ports are released, so they can
+    /// be bound again as soon as this returns.
     pub async fn shutdown(mut self) {
         self.stop();
         if let Some(task) = self.task.take() {
             let _ = task.await;
+        }
+        if let Some(rtc) = self.rtc.take() {
+            rtc.closed().await;
         }
     }
 }
@@ -160,31 +191,6 @@ impl Drop for CompanionServer {
     fn drop(&mut self) {
         self.stop();
     }
-}
-
-/// Address of the interface that routes to the LAN; connecting a UDP socket
-/// selects a route without sending any packet.
-fn lan_ipv4() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        std::net::IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
-        _ => None,
-    }
-}
-
-async fn wait_for_stop(shutdown: &mut watch::Receiver<bool>) {
-    let _ = shutdown.wait_for(|stop| *stop).await;
-}
-
-fn tokens_match(expected: &str, given: &str) -> bool {
-    let (expected, given) = (expected.as_bytes(), given.as_bytes());
-    expected.len() == given.len()
-        && expected
-            .iter()
-            .zip(given)
-            .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
 }
 
 #[derive(Deserialize)]
@@ -200,7 +206,7 @@ async fn ws_handler(
 ) -> Response {
     ws.on_upgrade(move |mut socket| async move {
         if tokens_match(&state.token, &query.token) {
-            serve_client(&mut socket, state).await;
+            serve_client(&mut WsChannel(socket), state.services, state.shutdown).await;
         } else {
             let frame = CloseFrame {
                 code: CLOSE_UNAUTHORIZED,
@@ -211,114 +217,30 @@ async fn ws_handler(
     })
 }
 
-/// Sends one message; `Err` means the client is gone.
-async fn send(socket: &mut WebSocket, message: &ServerMessage) -> Result<(), ()> {
-    let text = serde_json::to_string(message).map_err(|error| {
-        tracing::error!(%error, "cannot encode companion message");
-    })?;
-    socket.send(Message::text(text)).await.map_err(|_| ())
-}
+struct WsChannel(WebSocket);
 
-/// Builds a fresh hello and returns it with the appearance it announces.
-fn fresh_hello(services: &AppServices) -> (ServerMessage, Appearance) {
-    let snapshot = services.snapshot();
-    let message = hello(&snapshot, &services.transcript_entries());
-    (message, Appearance::from(&snapshot.settings))
-}
-
-async fn serve_client(socket: &mut WebSocket, state: AppState) {
-    let AppState {
-        services,
-        mut shutdown,
-        ..
-    } = state;
-    // Subscribe before the snapshot so no event falls between the two.
-    let mut events = services.subscribe();
-    let (first, mut appearance) = fresh_hello(&services);
-    if send(socket, &first).await.is_err() {
-        return;
-    }
-    let (replies, mut replies_rx) = mpsc::unbounded_channel();
-    loop {
-        let outgoing = tokio::select! {
-            () = wait_for_stop(&mut shutdown) => return,
-            event = events.recv() => match event {
-                Ok(event) => map_for_client(&services, &event, &mut appearance),
-                Err(RecvError::Lagged(skipped)) => {
-                    tracing::warn!(skipped, "companion client lagged; resending hello");
-                    let (message, current) = fresh_hello(&services);
-                    appearance = current;
-                    Some(message)
-                }
-                Err(RecvError::Closed) => return,
-            },
-            reply = replies_rx.recv() => reply,
-            incoming = socket.recv() => match incoming {
-                Some(Ok(Message::Text(text))) => {
-                    spawn_client_command(&services, text.as_str(), &replies);
-                    None
-                }
-                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
-                Some(Ok(_)) => None,
-            },
-        };
-        if let Some(message) = outgoing
-            && send(socket, &message).await.is_err()
-        {
-            return;
-        }
-    }
-}
-
-fn map_for_client(
-    services: &AppServices,
-    event: &AppEvent,
-    appearance: &mut Appearance,
-) -> Option<ServerMessage> {
-    let stream_url = services.snapshot().stream_url;
-    let message = map_event(event, stream_url.as_deref(), appearance)?;
-    if let ServerMessage::Appearance { appearance: next } = &message {
-        appearance.clone_from(next);
-    }
-    Some(message)
-}
-
-/// Runs a client command off the connection loop, so a slow command never
-/// delays event forwarding or shutdown; a failure comes back on `replies`
-/// as an `error` message for the sender.
-fn spawn_client_command(
-    services: &AppServices,
-    text: &str,
-    replies: &UnboundedSender<ServerMessage>,
-) {
-    let command = match serde_json::from_str::<ClientMessage>(text) {
-        Ok(command) => command,
-        Err(error) => {
-            tracing::warn!(%error, "ignoring malformed companion message");
-            return;
-        }
-    };
-    let services = services.clone();
-    let replies = replies.clone();
-    tokio::spawn(async move {
-        let result = tokio::task::spawn_blocking(move || match command {
-            ClientMessage::Start { url } => services.start_session(&url),
-            ClientMessage::StartSystemAudio => services.start_system_audio_session(),
-            ClientMessage::Stop => {
-                services.stop_session();
-                Ok(())
+impl Channel for WsChannel {
+    async fn recv(&mut self) -> Option<String> {
+        loop {
+            match self.0.recv().await {
+                Some(Ok(Message::Text(text))) => return Some(text.as_str().to_owned()),
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return None,
+                Some(Ok(_)) => {}
             }
-        })
-        .await
-        .unwrap_or_else(|error| Err(format!("command failed: {error}")));
-        if let Err(message) = result {
-            let _ = replies.send(ServerMessage::Error { message });
         }
-    });
+    }
+
+    async fn send(&mut self, text: String) -> Result<(), ChannelClosed> {
+        self.0
+            .send(Message::text(text))
+            .await
+            .map_err(|_| ChannelClosed)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::protocol::{Appearance, ServerMessage};
     use futures_util::{SinkExt, StreamExt};
     use kaigai_core::{paths::AppPaths, settings::AppSettings};
     use tokio_tungstenite::tungstenite::Message as ClientFrame;
@@ -333,22 +255,27 @@ mod tests {
         server_with(services(root))
     }
 
+    fn config(root: &std::path::Path) -> CompanionConfig {
+        CompanionConfig {
+            token: "secret".into(),
+            ..CompanionConfig::load(root).unwrap()
+        }
+    }
+
+    fn loopback(port: u16) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+    }
+
     fn server_with(services: AppServices) -> CompanionServer {
+        let dir = tempfile::tempdir().unwrap();
         CompanionServer::start_on(
             services,
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-            "secret".into(),
+            &config(dir.path()),
+            loopback(0),
+            loopback(0),
             &Handle::current(),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn token_comparison() {
-        assert!(tokens_match("abc", "abc"));
-        assert!(!tokens_match("abc", "abd"));
-        assert!(!tokens_match("abc", "abcd"));
-        assert!(!tokens_match("abc", ""));
     }
 
     #[tokio::test]
@@ -356,15 +283,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = server(dir.path());
         let bind = first.local_addr();
+        let rtc_bind = first.rtc_local_addr().unwrap();
         first.shutdown().await;
         let second = CompanionServer::start_on(
             services(dir.path()),
+            &config(dir.path()),
             bind,
-            "secret".into(),
+            rtc_bind,
             &Handle::current(),
         )
         .unwrap();
         assert_eq!(second.local_addr(), bind);
+        assert_eq!(second.rtc_local_addr(), Some(rtc_bind));
     }
 
     type Client = tokio_tungstenite::WebSocketStream<
@@ -384,14 +314,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pairing_url_needs_a_lan_address() {
+    async fn pairing_needs_a_lan_address() {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path());
         let port = server.local_addr().port();
-        assert_eq!(server.pairing_urls_via(None), Vec::<String>::new());
+        assert_eq!(server.lan_urls_via(None), Vec::<String>::new());
         assert_eq!(
-            server.pairing_urls_via(Some(Ipv4Addr::new(192, 168, 1, 5))),
+            server.lan_urls_via(Some(Ipv4Addr::new(192, 168, 1, 5))),
             vec![format!("http://192.168.1.5:{port}/#token=secret")]
+        );
+        assert_eq!(server.pairing_link_via(Vec::new()), None);
+        assert!(
+            server
+                .pairing_link_via(vec![Ipv4Addr::new(192, 168, 1, 5)])
+                .unwrap()
+                .starts_with("https://lumisxh.github.io/Kaigai/#pair=")
         );
     }
 
@@ -490,8 +427,9 @@ mod tests {
         let server = server(dir.path());
         let error = CompanionServer::start_on(
             services(dir.path()),
+            &config(dir.path()),
             server.local_addr(),
-            "secret".into(),
+            loopback(0),
             &Handle::current(),
         )
         .err()

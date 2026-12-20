@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PairingError, parsePairing, type Pairing } from './pairing.ts';
-import { answerSdp, authMac } from './webrtc.ts';
+import { answerSdp, authMac, withIceCredential } from './webrtc.ts';
 
 const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const FINGERPRINT = Array.from({ length: 32 }, (_, i) => (i * 7 + 10).toString(16).toUpperCase().padStart(2, '0')).join(':');
@@ -74,6 +74,15 @@ describe('answerSdp', () => {
 
 	it('rejects an offer without an application m-line', () => {
 		expect(() => answerSdp('v=0\r\nm=audio 9 RTP/AVP 0\r\na=mid:0\r\n', pairing)).toThrow('application m-line');
+	});
+});
+
+describe('withIceCredential', () => {
+	it('replaces ufrag and pwd and keeps every other line', () => {
+		const offer = 'v=0\r\na=ice-ufrag:abcd\r\na=ice-pwd:efghijklmnopqrstuvwxyz12\r\na=mid:0\r\n';
+		expect(withIceCredential(offer, 'Credential0123456789Credential01')).toBe(
+			'v=0\r\na=ice-ufrag:Credential0123456789Credential01\r\na=ice-pwd:Credential0123456789Credential01\r\na=mid:0\r\n'
+		);
 	});
 });
 

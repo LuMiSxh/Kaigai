@@ -4,6 +4,10 @@ All notable changes to Kaigai are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Phone and tablet companion: watch subtitles on iPhone and iPad in any browser, in a subtitle-only view or a Watch mode with the YouTube player synced to subtitles. Pairs by QR code over WebRTC.
+
 ## [2.0.0] - 2026-12-19
 
 ### Added

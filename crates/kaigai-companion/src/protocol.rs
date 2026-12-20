@@ -60,6 +60,10 @@ pub enum ServerMessage {
         status: SessionStatus,
         stream_url: Option<String>,
     },
+    /// A chronological slice of the transcript, sent after `hello`.
+    History {
+        cues: Vec<Cue>,
+    },
     Subtitle(Cue),
     Partial {
         stable: String,
@@ -87,24 +91,54 @@ pub enum ClientMessage {
     Stop,
 }
 
+/// Largest serialized `history` message: a browser's SCTP message size limit
+/// can be small, so the transcript never travels in one message.
+const HISTORY_CHUNK_BYTES: usize = 48 * 1024;
+/// Serialized size of a `history` message without any cue.
+const HISTORY_ENVELOPE_BYTES: usize = r#"{"type":"history","cues":[]}"#.len();
+
 /// First message of every connection, and the resync after a lagged receiver.
+/// The transcript follows in [`history_messages`]; `history` here is empty.
 #[must_use]
-pub fn hello(snapshot: &AppSnapshot, history: &[TranscriptEntry]) -> ServerMessage {
+pub fn hello(snapshot: &AppSnapshot) -> ServerMessage {
     ServerMessage::Hello {
         protocol: PROTOCOL_VERSION,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         status: snapshot.session_status,
         stream_url: snapshot.stream_url.clone(),
         appearance: Appearance::from(&snapshot.settings),
-        history: history
-            .iter()
-            .map(|entry| Cue {
-                start_ms: entry.start_ms,
-                end_ms: entry.end_ms,
-                text: entry.text.clone(),
-            })
-            .collect(),
+        history: Vec::new(),
     }
+}
+
+/// Splits the transcript into `history` messages in chronological order, each
+/// at most 48 KiB serialized (a single cue larger than that travels alone).
+#[must_use]
+pub fn history_messages(history: &[TranscriptEntry]) -> Vec<ServerMessage> {
+    let mut messages = Vec::new();
+    let mut cues = Vec::new();
+    let mut bytes = HISTORY_ENVELOPE_BYTES;
+    for entry in history {
+        let cue = Cue {
+            start_ms: entry.start_ms,
+            end_ms: entry.end_ms,
+            text: entry.text.clone(),
+        };
+        // +1 for the separating comma.
+        let cue_bytes = serde_json::to_string(&cue).map_or(0, |json| json.len()) + 1;
+        if !cues.is_empty() && bytes + cue_bytes > HISTORY_CHUNK_BYTES {
+            messages.push(ServerMessage::History {
+                cues: std::mem::take(&mut cues),
+            });
+            bytes = HISTORY_ENVELOPE_BYTES;
+        }
+        bytes += cue_bytes;
+        cues.push(cue);
+    }
+    if !cues.is_empty() {
+        messages.push(ServerMessage::History { cues });
+    }
+    messages
 }
 
 /// Maps a runtime event to the message a client should see, if any.
@@ -316,20 +350,48 @@ mod tests {
             stream_url: None,
             settings: AppSettings::default(),
         };
-        let history = [TranscriptEntry {
-            index: 0,
-            start_ms: 1,
-            end_ms: 2,
-            text: "hi".into(),
-        }];
-        let text = json(&hello(&snapshot, &history));
+        let text = json(&hello(&snapshot));
         assert_eq!(
             text,
             format!(
-                r##"{{"type":"hello","protocol":1,"version":"{}","status":"idle","streamUrl":null,"appearance":{{"fontSizePx":36,"fontWeight":600,"textColor":"#ffffff","backgroundColor":"#000000","backgroundOpacity":0.72}},"history":[{{"startMs":1,"endMs":2,"text":"hi"}}]}}"##,
+                r##"{{"type":"hello","protocol":1,"version":"{}","status":"idle","streamUrl":null,"appearance":{{"fontSizePx":36,"fontWeight":600,"textColor":"#ffffff","backgroundColor":"#000000","backgroundOpacity":0.72}},"history":[]}}"##,
                 env!("CARGO_PKG_VERSION")
             )
         );
+    }
+
+    fn entry(index: usize, text: String) -> TranscriptEntry {
+        TranscriptEntry {
+            index,
+            start_ms: index as u64,
+            end_ms: index as u64 + 1,
+            text,
+        }
+    }
+
+    #[test]
+    fn history_message_wire_shape() {
+        assert_eq!(
+            json(&history_messages(&[entry(1, "hi".into())])[0]),
+            r#"{"type":"history","cues":[{"startMs":1,"endMs":2,"text":"hi"}]}"#
+        );
+        assert_eq!(history_messages(&[]), Vec::new());
+    }
+
+    #[test]
+    fn large_history_is_split_in_order_below_the_limit() {
+        let entries: Vec<_> = (0..400).map(|i| entry(i, "あ".repeat(100))).collect();
+        let messages = history_messages(&entries);
+        assert_eq!(messages.len(), 3);
+        let mut joined = Vec::new();
+        for message in &messages {
+            assert!(json(message).len() <= 48 * 1024);
+            let ServerMessage::History { cues } = message else {
+                panic!("expected history");
+            };
+            joined.extend(cues.iter().map(|cue| cue.start_ms));
+        }
+        assert_eq!(joined, (0..400).collect::<Vec<u64>>());
     }
 
     #[test]

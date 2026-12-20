@@ -60,6 +60,35 @@ Drag the floating bar over your video and resize from any corner at any time. Ho
 
 See [benchmark findings](docs/benchmarks/findings.md) for measurements and model trade-offs.
 
+## Phone & tablet companion
+
+Watch subtitles on an iPhone or iPad in any browser. Two views are available:
+
+- **Subtitles**: a subtitle-only view.
+- **Watch**: the YouTube player, synced to the subtitles. VOD sync uses media time. Live streams show subtitles as they arrive.
+
+To pair a device:
+
+1. In Kaigai, open **Settings → Access → Companion** and turn it on.
+2. Scan the QR code with the phone camera. Both devices must be on the same Wi-Fi network.
+3. The QR code opens `https://lumisxh.github.io/Kaigai/`. The phone then connects directly to the Mac over WebRTC. No server or account is involved, and the token in the QR code authenticates the pairing.
+
+**New pairing code** in Settings signs out paired devices.
+
+For an app-like view, use **Add to Home Screen** from Safari's **Share** menu. iOS keeps home-screen app storage separate from Safari, so scan the QR code again after adding the app.
+
+The QR code screen also shows a direct `http://<mac-ip>:7317` link. The desktop app serves that page itself. It is not HTTPS, so it has no offline cache or wake lock.
+
+The companion uses TCP `7317` for the local web page and WebSocket, and UDP `7318` for WebRTC. macOS may ask whether Kaigai can accept incoming connections. Allow it so the phone can connect.
+
+The PWA lives in `web/companion` (SvelteKit, pnpm). The server lives in `crates/kaigai-companion`.
+
+- `just web-dev`: PWA dev server; proxies `/ws` to a running app.
+- `just web-build`: builds the PWA that the desktop app serves.
+- `just check-web`: type-checks the PWA.
+- `pnpm --dir web/companion test`: runs the PWA tests.
+- `cargo run -p kaigai-companion --example serve`: runs the companion server headless.
+
 ## Development
 
 You need Rust (edition 2024), [`just`](https://github.com/casey/just), [`cargo-nextest`](https://nexte.st/), and [`uv`](https://docs.astral.sh/uv/).
@@ -75,6 +104,9 @@ just run
 | `just check` | Run Rust fmt, clippy, nextest, machete, and Python ruff, actionlint, pytest |
 | `just test` | Run workspace tests with `cargo-nextest` |
 | `just run` | Build and launch the native GPUI app |
+| `just web-build` | Build the companion PWA that the desktop app serves |
+| `just web-dev` | Run the companion PWA dev server |
+| `just check-web` | Type-check the companion PWA |
 | `just package` | Build platform installers with `cargo-packager` |
 | `just icons` | Regenerate app icons from `crates/kaigai-app/assets/` |
 

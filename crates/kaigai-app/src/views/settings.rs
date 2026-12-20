@@ -1506,8 +1506,9 @@ impl SettingsView {
         let lumi = cx.lumi();
         let companion = &cx.global::<app::ShellState>().companion;
         let enabled = companion.enabled();
-        let pairing_url = companion.pairing_url();
-        let no_network = companion.running() && pairing_url.is_none();
+        let pairing_link = companion.pairing_link();
+        let lan_url = companion.lan_url();
+        let no_network = companion.running() && pairing_link.is_none();
         let error = companion.error().map(str::to_owned);
         let restarting = companion.restarting();
 
@@ -1550,7 +1551,7 @@ impl SettingsView {
                         .body(error),
                 )
             })
-            .when_some(pairing_url, |section, url| {
+            .when_some(pairing_link, |section, url| {
                 let qr_code = qr::qr_code(&url);
                 section.child(
                     h_flex()
@@ -1575,7 +1576,7 @@ impl SettingsView {
                                     div()
                                         .text_size(px(12.5))
                                         .text_color(lumi.text_muted)
-                                        .child("Scan with your iPhone camera to pair, or open the link on the phone."),
+                                        .child("Scan with iPhone camera"),
                                 )
                                 .child(
                                     div()
@@ -1623,7 +1624,40 @@ impl SettingsView {
                                                 this.run_companion_restart(restart, cx);
                                             })),
                                         ),
-                                ),
+                                )
+                                .when_some(lan_url, |column, lan_url| {
+                                    column
+                                        .child(
+                                            div()
+                                                .text_size(px(12.5))
+                                                .text_color(lumi.text_muted)
+                                                .child("Same-Wi-Fi fallback without HTTPS"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .truncate()
+                                                .child(lan_url.clone()),
+                                        )
+                                        .child(
+                                            ui::Button::secondary(
+                                                "companion-copy-fallback",
+                                                "Copy fallback link",
+                                            )
+                                            .sm()
+                                            .icon(IconName::Copy)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    lan_url.clone(),
+                                                ));
+                                                this.set_banner(
+                                                    BannerTone::Success,
+                                                    "Fallback link copied.",
+                                                );
+                                                cx.notify();
+                                            })),
+                                        )
+                                }),
                         ),
                 )
             })

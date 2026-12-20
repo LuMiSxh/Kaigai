@@ -64,6 +64,21 @@ function messageField(text: string, name: 'type' | 'nonce'): string | null {
 	}
 }
 
+const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+/** Random 32-char ICE credential; the desktop learns it from the STUN USERNAME and uses it as ufrag and pwd. */
+function iceCredential(): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(32));
+	return Array.from(bytes, (byte) => ALNUM[byte % ALNUM.length]).join('');
+}
+
+/** Replaces the offer's ICE ufrag and pwd with `credential` (webrtc-rs signs its own checks with the remote pwd). */
+export function withIceCredential(offerSdp: string, credential: string): string {
+	return offerSdp
+		.replace(/^a=ice-ufrag:.*$/gm, `a=ice-ufrag:${credential}`)
+		.replace(/^a=ice-pwd:.*$/gm, `a=ice-pwd:${credential}`);
+}
+
 /** Direct DataChannel to the desktop, authenticated by challenge/response before it counts as open. */
 export function openWebRtc(pairing: Pairing, events: TransportEvents): Transport {
 	const pc = new RTCPeerConnection({ iceServers: [] });
@@ -116,10 +131,10 @@ export function openWebRtc(pairing: Pairing, events: TransportEvents): Transport
 	};
 
 	const connect = async () => {
-		await pc.setLocalDescription(await pc.createOffer());
-		const offer = pc.localDescription;
-		if (!offer) throw new Error('no local description');
-		await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp(offer.sdp, pairing) });
+		const created = await pc.createOffer();
+		const sdp = withIceCredential(created.sdp ?? '', iceCredential());
+		await pc.setLocalDescription({ type: 'offer', sdp });
+		await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp(sdp, pairing) });
 	};
 	connect().catch((error) => {
 		console.warn('webrtc setup failed', error);

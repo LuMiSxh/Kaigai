@@ -99,10 +99,15 @@ impl Companion {
         self.error.as_deref()
     }
 
-    /// The link a phone opens to pair; `None` when the server is stopped or
-    /// no LAN address was found.
-    pub(crate) fn pairing_url(&self) -> Option<String> {
-        self.server.as_ref()?.pairing_urls().into_iter().next()
+    /// The HTTPS link the pairing QR code encodes; `None` when the server is
+    /// stopped or no LAN address was found.
+    pub(crate) fn pairing_link(&self) -> Option<String> {
+        self.server.as_ref()?.pairing_link()
+    }
+
+    /// Plain-HTTP address of the same-Wi-Fi fallback.
+    pub(crate) fn lan_url(&self) -> Option<String> {
+        self.server.as_ref()?.lan_urls().into_iter().next()
     }
 
     /// Persists the choice; returns the server change to run, or `None` when

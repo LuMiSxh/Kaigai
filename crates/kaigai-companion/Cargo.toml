@@ -11,15 +11,21 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+async-trait = "0.1"
 axum = { version = "0.8.9", features = ["ws"] }
+base64 = "0.22"
 getrandom = "0.4.4"
+hmac = "0.12"
 kaigai-core = { path = "../kaigai-core" }
 mime_guess = "2.0.5"
+rcgen = "0.13"
 rust-embed = "8.14.0"
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["net", "macros"] }
 tracing.workspace = true
+webrtc = { version = "0.17.1", features = ["pem"] }
 
 [dev-dependencies]
 futures-util.workspace = true
