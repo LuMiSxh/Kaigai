@@ -26,12 +26,15 @@ impl MediaProcess {
         paths: &AppPaths,
         events: &broadcast::Sender<AppEvent>,
         stream_url: &str,
+        start_ms: u64,
         settings: &AppSettings,
     ) -> Result<(Self, ChildStdout), PipelineError> {
         let source = resolve_source(paths, stream_url, settings)?;
-        tracing::info!(protocol = %source.protocol, "resolved direct media source");
+        tracing::info!(protocol = %source.protocol, is_live = source.is_live, "resolved direct media source");
+        ensure_seekable(&source, start_ms)?;
 
-        let mut decoder = spawn_decoder(paths, settings, &source).map_err(PipelineError::Other)?;
+        let mut decoder =
+            spawn_decoder(paths, settings, &source, start_ms).map_err(PipelineError::Other)?;
         pipe_stderr(events, "ffmpeg", decoder.stderr.take());
         let pcm = decoder
             .stdout
@@ -65,12 +68,14 @@ struct MediaSource {
     protocol: String,
     url: String,
     headers: Vec<(String, String)>,
+    is_live: bool,
 }
 
 #[derive(Deserialize)]
 struct YtDlpInfo {
     protocol: Option<String>,
     url: String,
+    is_live: Option<bool>,
     #[serde(default)]
     http_headers: std::collections::BTreeMap<String, String>,
 }
@@ -134,7 +139,17 @@ fn resolve_source(
         protocol: info.protocol.unwrap_or_else(|| "unknown".into()),
         url: info.url,
         headers: info.http_headers.into_iter().collect(),
+        is_live: info.is_live.unwrap_or(false),
     })
+}
+
+fn ensure_seekable(source: &MediaSource, start_ms: u64) -> Result<(), PipelineError> {
+    if start_ms > 0 && source.is_live {
+        return Err(PipelineError::Other(
+            "a live stream cannot be transcribed from an offset".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn add_authentication(command: &mut Command, settings: &AppSettings) {
@@ -176,11 +191,21 @@ fn spawn_decoder(
     paths: &AppPaths,
     settings: &AppSettings,
     source: &MediaSource,
+    start_ms: u64,
 ) -> Result<Child, String> {
     let executable = tools::resolve(paths, settings, Tool::Ffmpeg)?;
     tracing::debug!(path = %executable.display(), "resolved ffmpeg");
-    let mut command = Command::new(executable);
-    command.args([
+    Command::new(executable)
+        .args(decoder_args(source, start_ms))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("failed to start ffmpeg: {error}"))
+}
+
+fn decoder_args(source: &MediaSource, start_ms: u64) -> Vec<String> {
+    let mut args: Vec<String> = [
         "-hide_banner",
         "-loglevel",
         "warning",
@@ -198,7 +223,9 @@ fn spawn_decoder(
         "1",
         "-reconnect_delay_max",
         "2",
-    ]);
+    ]
+    .map(str::to_owned)
+    .into();
     if !source.headers.is_empty() {
         let headers = source
             .headers
@@ -207,10 +234,17 @@ fn spawn_decoder(
                 let _ = write!(acc, "{name}: {value}\r\n");
                 acc
             });
-        command.args(["-headers", &headers]);
+        args.extend(["-headers".to_owned(), headers]);
     }
-    command
-        .args([
+    if start_ms > 0 {
+        // Before `-i`, so ffmpeg seeks the container instead of decoding up to it.
+        args.extend([
+            "-ss".to_owned(),
+            format!("{}.{:03}", start_ms / 1000, start_ms % 1000),
+        ]);
+    }
+    args.extend(
+        [
             "-i",
             &source.url,
             "-vn",
@@ -221,12 +255,10 @@ fn spawn_decoder(
             "-f",
             "s16le",
             "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("failed to start ffmpeg: {error}"))
+        ]
+        .map(str::to_owned),
+    );
+    args
 }
 
 fn pipe_stderr(
@@ -250,5 +282,40 @@ fn pipe_stderr(
 fn terminate(child: &mut Child) {
     if child.try_wait().ok().flatten().is_none() {
         let _ = child.kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(is_live: bool) -> MediaSource {
+        MediaSource {
+            protocol: "https".into(),
+            url: "https://cdn.example/audio".into(),
+            headers: Vec::new(),
+            is_live,
+        }
+    }
+
+    #[test]
+    fn seeks_the_input_before_opening_it() {
+        let args = decoder_args(&source(false), 7_200_250);
+        let seek = args.iter().position(|arg| arg == "-ss").unwrap();
+        let input = args.iter().position(|arg| arg == "-i").unwrap();
+        assert_eq!(args[seek + 1], "7200.250");
+        assert!(seek < input);
+    }
+
+    #[test]
+    fn no_seek_from_the_start() {
+        assert!(!decoder_args(&source(false), 0).contains(&"-ss".to_owned()));
+    }
+
+    #[test]
+    fn live_streams_reject_an_offset() {
+        assert!(ensure_seekable(&source(true), 1).is_err());
+        assert!(ensure_seekable(&source(true), 0).is_ok());
+        assert!(ensure_seekable(&source(false), 1).is_ok());
     }
 }

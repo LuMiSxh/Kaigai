@@ -2,6 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import type { ArrivedCue, Connection } from '#lib/connection.svelte.ts';
 	import { prefs } from '#lib/prefs.svelte.ts';
+	import { formatMediaTime, NO_SEEK, planSeek, type SeekState } from '#lib/seek.ts';
 	import { loadYouTubeApi, playerIsLive, youtubeVideoId } from '#lib/youtube.ts';
 	import Caption from './Caption.svelte';
 
@@ -26,9 +27,20 @@
 	let live = $state<boolean | null>(null);
 	let filled = $state(false);
 	let waitingForSubs = $state(false);
+	let seekState = $state.raw<SeekState>(NO_SEEK);
 	let now = $state(performance.now());
 
 	const videoId = $derived(youtubeVideoId(conn.streamUrl));
+	/** Where transcription is (about to be) restarted, if the playhead left the transcribed range. */
+	const transcribingFromMs = $derived(seekState.requested?.fromMs ?? (conn.startMs > 0 ? conn.startMs : null));
+	const badge = $derived.by(() => {
+		if (transcribingFromMs !== null && (waitingForSubs || seekState.requested)) {
+			return `Transcribing from ${formatMediaTime(transcribingFromMs)}…`;
+		}
+		if (!waitingForSubs) return null;
+		const aheadS = Math.max(0, Math.round((positionMs - prefs.vodOffsetMs - conn.processedMs) / 1000));
+		return `Waiting for subtitles (${aheadS} s ahead)…`;
+	});
 	const behindLiveS = $derived(live ? Math.max(0, (durationMs - positionMs) / 1000) : 0);
 
 	/** VOD: the cue under the playhead, by media time. */
@@ -99,8 +111,21 @@
 		positionMs = player.getCurrentTime() * 1000;
 		durationMs = player.getDuration() * 1000;
 		live ??= playerIsLive(player);
-		if (live === false) holdForSubtitles();
+		if (live === false) {
+			holdForSubtitles();
+			restartTranscriptionAtPlayhead();
+		}
 	}, TICK_MS);
+
+	/** VOD: jump the desktop's transcription to a playhead it has not reached. */
+	function restartTranscriptionAtPlayhead() {
+		const active = conn.status === 'running' || conn.status === 'buffering';
+		// `processedMs` is 0 until the first progress after a reconnect.
+		if (!conn.canSeek || !active || conn.processedMs === 0) return;
+		const plan = planSeek(seekState, positionMs - prefs.vodOffsetMs, conn.startMs, conn.processedMs, performance.now());
+		seekState = plan.state;
+		if (plan.fromMs !== null) conn.seek(plan.fromMs);
+	}
 
 	/** VOD: pause while the desktop is still transcribing ahead of the playhead. */
 	function holdForSubtitles() {
@@ -191,8 +216,8 @@
 						<Caption appearance={conn.appearance} scale={prefs.fontScale * (filled ? 1.1 : 0.85)} {...caption} />
 					{/if}
 				</div>
-				{#if waitingForSubs}
-					<div class="badge">Waiting for subtitles…</div>
+				{#if badge}
+					<div class="badge">{badge}</div>
 				{/if}
 			</div>
 			{#if filled}

@@ -6,6 +6,7 @@ import {
 	type ServerMessage,
 	type SessionStatus
 } from './protocol';
+import { cuesAtSessionStart, insertCues } from './cues.ts';
 import { consumeLinkHash, forgetPairing, loadPairing, loadToken, saveToken, type Pairing } from './pairing.ts';
 import { openWebSocket, type CloseReason, type Transport, type TransportEvents } from './transport.ts';
 import { openWebRtc } from './webrtc.ts';
@@ -48,6 +49,10 @@ export class Connection {
 	/** False after the desktop cleared the on-screen caption (silence). */
 	captionVisible = $state(true);
 	error = $state<string | null>(null);
+	/** Media time the current session began transcribing at. */
+	startMs = $state(0);
+	/** Whether the desktop can restart transcription at an offset. */
+	canSeek = $state(false);
 	processedMs = $state(0);
 	latencyMs = $state(0);
 
@@ -79,6 +84,11 @@ export class Connection {
 
 	send(message: ClientMessage) {
 		if (this.#transport?.send(JSON.stringify(message))) this.error = null;
+	}
+
+	/** Restarts transcription of the current video at `fromMs`, keeping the cues already received. */
+	seek(fromMs: number) {
+		if (this.canSeek && this.streamUrl) this.send({ type: 'seek', url: this.streamUrl, fromMs });
 	}
 
 	/** Manual pairing code for the WebSocket route. */
@@ -149,8 +159,12 @@ export class Connection {
 	}
 
 	#append(added: ArrivedCue[]) {
-		const next = [...this.cues, ...added];
-		this.cues = next.length > MAX_HISTORY ? next.slice(-MAX_HISTORY) : next;
+		this.cues = insertCues(this.cues, added, MAX_HISTORY);
+	}
+
+	#setStart(startMs: number | undefined) {
+		this.canSeek = startMs !== undefined;
+		this.startMs = startMs ?? 0;
 	}
 
 	#handle(message: ServerMessage) {
@@ -164,6 +178,7 @@ export class Connection {
 				this.desktopVersion = message.version;
 				this.status = message.status;
 				this.streamUrl = message.streamUrl;
+				this.#setStart(message.startMs);
 				this.appearance = message.appearance;
 				this.cues = message.history.map((cue) => ({ ...cue, arrivedAt: now }));
 				this.partial = null;
@@ -173,12 +188,13 @@ export class Connection {
 				break;
 			case 'status':
 				this.status = message.status;
-				this.streamUrl = message.streamUrl;
 				if (message.status === 'starting') {
-					this.cues = [];
+					this.cues = cuesAtSessionStart(this.cues, message.streamUrl === this.streamUrl, message.startMs ?? 0);
 					this.partial = null;
-					this.processedMs = 0;
+					this.processedMs = message.startMs ?? 0;
 				}
+				this.streamUrl = message.streamUrl;
+				this.#setStart(message.startMs);
 				break;
 			case 'subtitle': {
 				const { startMs, endMs, text } = message;

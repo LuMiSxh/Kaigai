@@ -13,10 +13,22 @@ use super::audio_window::SAMPLE_RATE;
 /// Where a live subtitle session pulls its audio from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioSource {
-    /// Resolve and stream a URL through `yt-dlp` + `ffmpeg`.
-    StreamUrl(String),
+    /// Resolve and stream a URL through `yt-dlp` + `ffmpeg`, decoding from
+    /// `start_ms` of media time (only meaningful for on-demand video).
+    StreamUrl { url: String, start_ms: u64 },
     /// Capture desktop / system audio directly from the OS audio stack.
     SystemAudio,
+}
+
+impl AudioSource {
+    /// Media time of the first decoded sample.
+    #[must_use]
+    pub const fn start_ms(&self) -> u64 {
+        match self {
+            Self::StreamUrl { start_ms, .. } => *start_ms,
+            Self::SystemAudio => 0,
+        }
+    }
 }
 
 /// Active native system audio capture stream. Dropping or calling `stop()`

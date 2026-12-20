@@ -34,11 +34,13 @@ export type ServerMessage =
 			version: string;
 			status: SessionStatus;
 			streamUrl: string | null;
+			/** Absent on desktops that cannot restart transcription at an offset. */
+			startMs?: number;
 			appearance: Appearance;
 			history: Cue[];
 	  }
 	| { type: 'history'; cues: Cue[] }
-	| { type: 'status'; status: SessionStatus; streamUrl: string | null }
+	| { type: 'status'; status: SessionStatus; streamUrl: string | null; startMs?: number }
 	| ({ type: 'subtitle' } & Cue)
 	| { type: 'partial'; stable: string; unstable: string; revision: number }
 	| { type: 'clear' }
@@ -48,6 +50,7 @@ export type ServerMessage =
 
 export type ClientMessage =
 	| { type: 'start'; url: string }
+	| { type: 'seek'; url: string; fromMs: number }
 	| { type: 'startSystemAudio' }
 	| { type: 'stop' };
 

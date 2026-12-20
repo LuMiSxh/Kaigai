@@ -33,13 +33,33 @@ impl TranscriptLog {
         if trimmed.is_empty() {
             return;
         }
-        let index = self.entries.len() + 1;
-        self.entries.push(TranscriptEntry {
-            index,
-            start_ms,
-            end_ms: end_ms.max(start_ms.saturating_add(1)),
-            text: trimmed.to_owned(),
-        });
+        let at = self
+            .entries
+            .partition_point(|entry| entry.start_ms <= start_ms);
+        self.entries.insert(
+            at,
+            TranscriptEntry {
+                index: 0,
+                start_ms,
+                end_ms: end_ms.max(start_ms.saturating_add(1)),
+                text: trimmed.to_owned(),
+            },
+        );
+        self.renumber();
+    }
+
+    /// Drops the entries starting at or after `start_ms`.
+    pub fn truncate_from(&mut self, start_ms: u64) {
+        self.entries.truncate(
+            self.entries
+                .partition_point(|entry| entry.start_ms < start_ms),
+        );
+    }
+
+    fn renumber(&mut self) {
+        for (position, entry) in self.entries.iter_mut().enumerate() {
+            entry.index = position + 1;
+        }
     }
 
     #[must_use]
@@ -102,6 +122,34 @@ fn format_srt_timestamp(total_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entries_stay_ordered_by_start_and_numbered() {
+        let mut log = TranscriptLog::new();
+        log.push(5_000, 6_000, "late");
+        log.push(1_000, 2_000, "early");
+        log.push(5_000, 6_500, "tie");
+        let seen: Vec<_> = log
+            .entries()
+            .iter()
+            .map(|entry| (entry.index, entry.start_ms, entry.text.as_str()))
+            .collect();
+        assert_eq!(
+            seen,
+            [(1, 1_000, "early"), (2, 5_000, "late"), (3, 5_000, "tie")]
+        );
+    }
+
+    #[test]
+    fn truncate_from_drops_entries_starting_at_or_after() {
+        let mut log = TranscriptLog::new();
+        log.push(1_000, 2_000, "a");
+        log.push(5_000, 6_000, "b");
+        log.push(9_000, 9_500, "c");
+        log.truncate_from(5_000);
+        assert_eq!(log.entries().len(), 1);
+        assert_eq!(log.last_text(), Some("a"));
+    }
 
     #[test]
     fn formats_srt_with_zero_padded_timestamps_and_clamped_end() {

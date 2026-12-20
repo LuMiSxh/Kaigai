@@ -22,6 +22,8 @@ pub(super) struct InferenceStage {
     pub(super) translator: Option<LocalTranslator>,
     pub(super) stabilizer: Stabilizer,
     pub(super) quality_gate: CaptionQualityGate,
+    /// Media time of sample 0, so captions carry absolute stream time.
+    pub(super) media_offset_ms: u64,
 }
 
 #[expect(
@@ -40,7 +42,7 @@ pub(super) fn process(
 ) -> Result<(), String> {
     let window = queued.window;
     let chunk_ms = samples_to_ms(window.samples.len());
-    let audio_ms = samples_to_ms(window.start_sample);
+    let audio_ms = stage.media_offset_ms + samples_to_ms(window.start_sample);
     let queue_delay_ms = queued.queued_at.elapsed().as_millis() as u64;
     let capture_lag_ms = signals.capture_lag_ms(window.start_sample + window.samples.len());
 
@@ -117,10 +119,7 @@ pub(super) fn process(
                 return Ok(());
             }
         }
-        let start_ms =
-            audio_ms.saturating_add(segments.first().map_or(0, |segment| segment.start_ms));
-        let end_ms =
-            audio_ms.saturating_add(segments.last().map_or(chunk_ms, |segment| segment.end_ms));
+        let (start_ms, end_ms) = caption_span(audio_ms, chunk_ms, &segments);
         tracing::debug!(text = %final_text, start_ms, end_ms, "final caption");
         stage.quality_gate.accept_final();
         transcript
@@ -156,6 +155,15 @@ pub(super) fn process(
     Ok(())
 }
 
+/// Media-time span of a final caption: the window's start plus its first and
+/// last segment, or the whole window when Whisper returned no timings.
+fn caption_span(audio_ms: u64, chunk_ms: u64, segments: &[WhisperSegment]) -> (u64, u64) {
+    let start_ms = audio_ms.saturating_add(segments.first().map_or(0, |segment| segment.start_ms));
+    let end_ms =
+        audio_ms.saturating_add(segments.last().map_or(chunk_ms, |segment| segment.end_ms));
+    (start_ms, end_ms)
+}
+
 /// Drop adjacent duplicate segments — Whisper repetition-loops on long windows
 /// re-emit the same phrase across several segments.
 #[must_use]
@@ -175,4 +183,73 @@ pub fn join_unique_segments(segments: &[WhisperSegment]) -> String {
         parts.push(part);
     }
     parts.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    use super::*;
+    use crate::{
+        pipeline::{audio_window::AudioWindow, queue::Recv},
+        settings::AppSettings,
+    };
+
+    fn segment(start_ms: u64, end_ms: u64) -> WhisperSegment {
+        WhisperSegment {
+            start_ms,
+            end_ms,
+            text: "x".into(),
+            no_speech_probability: 0.0,
+        }
+    }
+
+    #[test]
+    fn caption_span_is_absolute_media_time() {
+        let segments = [segment(300, 900), segment(900, 1_700)];
+        assert_eq!(
+            caption_span(7_202_000, 2_000, &segments),
+            (7_202_300, 7_203_700)
+        );
+        assert_eq!(caption_span(7_202_000, 2_000, &[]), (7_202_000, 7_204_000));
+    }
+
+    #[test]
+    fn metrics_carry_absolute_media_time_after_an_offset() {
+        let settings = AppSettings::default();
+        let mut stage = InferenceStage {
+            whisper: None,
+            translator: None,
+            stabilizer: Stabilizer::new(&settings),
+            quality_gate: CaptionQualityGate::new(&settings),
+            media_offset_ms: 7_200_000,
+        };
+        let (events, mut receiver) = broadcast::channel(4);
+        let queue = ChunkQueue::new();
+        queue.push(AudioWindow {
+            start_sample: 32_000,
+            reason: "silence",
+            final_window: true,
+            pcm_gap_ms: 0,
+            speech_ms: 1_000,
+            samples: vec![0.0; 16_000],
+        });
+        let Recv::Window(queued) = queue.recv_timeout(std::time::Duration::from_millis(10)) else {
+            panic!("window was queued");
+        };
+        let signals = Signals::new(Arc::new(AtomicBool::new(false)));
+        process(
+            &events,
+            &mut stage,
+            &Mutex::new(TranscriptLog::new()),
+            queued,
+            &queue,
+            &signals,
+        )
+        .unwrap();
+        let Ok(AppEvent::Metrics(metrics)) = receiver.try_recv() else {
+            panic!("expected metrics");
+        };
+        assert_eq!((metrics.audio_ms, metrics.chunk_ms), (7_202_000, 1_000));
+    }
 }

@@ -114,8 +114,13 @@ fn map_for_client(
     event: &AppEvent,
     appearance: &mut Appearance,
 ) -> Option<ServerMessage> {
-    let stream_url = services.snapshot().stream_url;
-    let message = map_event(event, stream_url.as_deref(), appearance)?;
+    let snapshot = services.snapshot();
+    let message = map_event(
+        event,
+        snapshot.stream_url.as_deref(),
+        snapshot.start_ms,
+        appearance,
+    )?;
     if let ServerMessage::Appearance { appearance: next } = &message {
         appearance.clone_from(next);
     }
@@ -142,6 +147,7 @@ fn spawn_client_command(
     tokio::spawn(async move {
         let result = tokio::task::spawn_blocking(move || match command {
             ClientMessage::Start { url } => services.start_session(&url),
+            ClientMessage::Seek { url, from_ms } => services.restart_session_at(&url, from_ms),
             ClientMessage::StartSystemAudio => services.start_system_audio_session(),
             ClientMessage::Stop => {
                 services.stop_session();

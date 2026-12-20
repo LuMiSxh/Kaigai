@@ -25,10 +25,61 @@ use crate::{
 
 const EVENT_CAPACITY: usize = 256;
 
+/// How a starting session relates to the transcript of the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    /// A new session: the transcript starts empty.
+    Fresh,
+    /// Replaces the session detached at generation `superseded`; from
+    /// `from_ms` on, the transcript is regenerated.
+    Resume { superseded: u64, from_ms: u64 },
+}
+
+type StatusReporter = Arc<dyn Fn(SessionStatus) + Send + Sync>;
+
+/// Runs one session to its end; the pipeline in production, a fake in tests.
+type Runner = Arc<
+    dyn Fn(
+            &AppPaths,
+            &broadcast::Sender<AppEvent>,
+            &AudioSource,
+            &AppSettings,
+            Arc<AtomicBool>,
+            &Mutex<TranscriptLog>,
+            StatusReporter,
+        ) -> Result<(), PipelineError>
+        + Send
+        + Sync,
+>;
+
+fn run_pipeline(
+    paths: &AppPaths,
+    events: &broadcast::Sender<AppEvent>,
+    source: &AudioSource,
+    settings: &AppSettings,
+    cancel: Arc<AtomicBool>,
+    transcript: &Mutex<TranscriptLog>,
+    report: StatusReporter,
+) -> Result<(), PipelineError> {
+    pipeline::run(
+        paths,
+        events,
+        source,
+        settings,
+        cancel,
+        transcript,
+        move |status| {
+            report(status);
+        },
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct AppSnapshot {
     pub session_status: SessionStatus,
     pub stream_url: Option<String>,
+    /// Media time the current session began decoding at.
+    pub start_ms: u64,
     pub settings: AppSettings,
 }
 
@@ -36,6 +87,7 @@ struct SessionState {
     status: SessionStatus,
     generation: u64,
     stream_url: Option<String>,
+    start_ms: u64,
     cancel: Option<Arc<AtomicBool>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -46,6 +98,7 @@ impl Default for SessionState {
             status: SessionStatus::Idle,
             generation: 0,
             stream_url: None,
+            start_ms: 0,
             cancel: None,
             worker: None,
         }
@@ -60,6 +113,9 @@ struct Inner {
     model_download: Mutex<Option<Arc<AtomicBool>>>,
     tool_download: Mutex<Option<Arc<AtomicBool>>>,
     events: broadcast::Sender<AppEvent>,
+    runner: Runner,
+    /// Held across a whole restart so two never interleave.
+    restart: Mutex<()>,
 }
 
 /// Cloneable handle to Kaigai's runtime services.
@@ -72,6 +128,10 @@ impl AppServices {
     /// Initialize services for `paths`, migrating legacy storage if present.
     #[must_use]
     pub fn new(paths: AppPaths) -> Self {
+        Self::with_runner(paths, Arc::new(run_pipeline))
+    }
+
+    fn with_runner(paths: AppPaths, runner: Runner) -> Self {
         if let Err(error) = settings::migrate_legacy_storage(&paths) {
             tracing::warn!(%error, "could not migrate legacy Kaigai storage");
         }
@@ -89,6 +149,8 @@ impl AppServices {
                 model_download: Mutex::new(None),
                 tool_download: Mutex::new(None),
                 events,
+                runner,
+                restart: Mutex::new(()),
             }),
         }
     }
@@ -115,6 +177,7 @@ impl AppServices {
         AppSnapshot {
             session_status: session.status,
             stream_url: session.stream_url.clone(),
+            start_ms: session.start_ms,
             settings,
         }
     }
@@ -148,7 +211,67 @@ impl AppServices {
         if stream_url.is_empty() {
             return Err("stream URL cannot be empty".into());
         }
-        self.start_source_session(AudioSource::StreamUrl(stream_url))
+        self.start_source_session(
+            AudioSource::StreamUrl {
+                url: stream_url,
+                start_ms: 0,
+            },
+            Start::Fresh,
+        )
+    }
+
+    /// Restart transcription of the running on-demand video `stream_url` at
+    /// `from_ms` of media time. Captions before `from_ms` stay; later ones are
+    /// dropped because the new run regenerates them. Concurrent restarts run
+    /// one after another.
+    ///
+    /// # Errors
+    /// Returns an error if the URL is blank, no session for that stream is
+    /// active, the session is stopping, or the new session cannot start.
+    pub fn restart_session_at(&self, stream_url: &str, from_ms: u64) -> Result<(), String> {
+        let stream_url = stream_url.trim().to_owned();
+        if stream_url.is_empty() {
+            return Err("stream URL cannot be empty".into());
+        }
+        let _one_restart_at_a_time = self
+            .inner
+            .restart
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (superseded, worker) = self.supersede_session(&stream_url)?;
+        // Joined before the new session exists, so the old one cannot push
+        // captions or emit events into it.
+        let _ = worker.join();
+        self.start_source_session(
+            AudioSource::StreamUrl {
+                url: stream_url,
+                start_ms: from_ms,
+            },
+            Start::Resume {
+                superseded,
+                from_ms,
+            },
+        )
+    }
+
+    /// Cancels the active session for `stream_url` and detaches it, so its
+    /// teardown no longer touches the shared state, which keeps describing the
+    /// old session until the new one starts. Returns the generation the
+    /// session was detached at, and its worker.
+    fn supersede_session(&self, stream_url: &str) -> Result<(u64, JoinHandle<()>), String> {
+        let mut session = self.lock_session();
+        if session.status == SessionStatus::Stopping {
+            return Err("the session is stopping".into());
+        }
+        if !session.status.is_active() || session.stream_url.as_deref() != Some(stream_url) {
+            return Err("no active session for this stream".into());
+        }
+        let (Some(cancel), Some(worker)) = (session.cancel.take(), session.worker.take()) else {
+            return Err("the session is still starting".into());
+        };
+        cancel.store(true, Ordering::Relaxed);
+        session.generation = session.generation.wrapping_add(1);
+        Ok((session.generation, worker))
     }
 
     /// Start a live transcription/translation session capturing desktop / system audio.
@@ -156,10 +279,10 @@ impl AppServices {
     /// # Errors
     /// Returns an error if a session is already active.
     pub fn start_system_audio_session(&self) -> Result<(), String> {
-        self.start_source_session(AudioSource::SystemAudio)
+        self.start_source_session(AudioSource::SystemAudio, Start::Fresh)
     }
 
-    fn start_source_session(&self, source: AudioSource) -> Result<(), String> {
+    fn start_source_session(&self, source: AudioSource, start: Start) -> Result<(), String> {
         let settings = self.settings();
         tracing::info!(
             cookie_mode = %settings.cookie_mode,
@@ -173,23 +296,50 @@ impl AppServices {
         let cancel = Arc::new(AtomicBool::new(false));
         let generation = {
             let mut session = self.lock_session();
-            if session.status.is_active() {
-                return Err("a stream session is already active".into());
+            match start {
+                Start::Fresh if session.status.is_active() => {
+                    return Err("a stream session is already active".into());
+                }
+                Start::Resume { superseded, .. } if session.generation != superseded => {
+                    return Err("the session changed while restarting".into());
+                }
+                Start::Resume { .. } if session.status == SessionStatus::Stopping => {
+                    // Stop arrived while the old session was being replaced;
+                    // nothing else will finish it.
+                    session.status = SessionStatus::Idle;
+                    session.stream_url = None;
+                    session.start_ms = 0;
+                    drop(session);
+                    let _ = self.inner.events.send(AppEvent::ClearSubtitles);
+                    let _ = self
+                        .inner
+                        .events
+                        .send(AppEvent::SessionState(SessionStatus::Idle));
+                    return Err("the session was stopped".into());
+                }
+                Start::Fresh | Start::Resume { .. } => {}
             }
             session.generation = session.generation.wrapping_add(1);
             session.status = SessionStatus::Starting;
             session.stream_url = match &source {
-                AudioSource::StreamUrl(url) => Some(url.clone()),
+                AudioSource::StreamUrl { url, .. } => Some(url.clone()),
                 AudioSource::SystemAudio => None,
             };
+            session.start_ms = source.start_ms();
             session.cancel = Some(cancel.clone());
             session.generation
         };
-        self.inner
-            .transcript
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        {
+            let mut transcript = self
+                .inner
+                .transcript
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match start {
+                Start::Resume { from_ms, .. } if from_ms > 0 => transcript.truncate_from(from_ms),
+                Start::Fresh | Start::Resume { .. } => transcript.clear(),
+            }
+        }
         let _ = self
             .inner
             .events
@@ -199,14 +349,14 @@ impl AppServices {
         let transcript = self.inner.transcript.clone();
         let worker = std::thread::spawn(move || {
             let status_services = services.clone();
-            let result = pipeline::run(
+            let result = (services.inner.runner)(
                 &services.inner.paths,
                 &services.inner.events,
                 &source,
                 &settings,
                 cancel.clone(),
                 &transcript,
-                move |status| status_services.set_session_status(generation, status),
+                Arc::new(move |status| status_services.set_session_status(generation, status)),
             );
             services.finish_session(generation, &cancel, result);
         });
@@ -521,6 +671,7 @@ impl AppServices {
             tracing::info!("stream session stopped");
             session.status = SessionStatus::Idle;
             session.stream_url = None;
+            session.start_ms = 0;
             drop(session);
             let _ = self.inner.events.send(AppEvent::ClearSubtitles);
             let _ = self
@@ -549,6 +700,7 @@ impl AppServices {
             tracing::info!("stream session ended");
             session.status = SessionStatus::Idle;
             session.stream_url = None;
+            session.start_ms = 0;
             drop(session);
             let _ = self
                 .inner
@@ -626,5 +778,153 @@ async fn remove_dir_if_exists(path: &Path) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("failed to remove {}: {error}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        atomic::AtomicUsize,
+        mpsc::{self, Receiver},
+    };
+
+    use super::*;
+
+    /// Services whose sessions are fakes that run until cancelled and `release` is set.
+    struct Fake {
+        services: AppServices,
+        started: Receiver<AudioSource>,
+        peak_sessions: Arc<AtomicUsize>,
+        release: Arc<AtomicBool>,
+        _root: tempfile::TempDir,
+    }
+
+    fn fake() -> Fake {
+        let root = tempfile::tempdir().unwrap();
+        let (started_tx, started) = mpsc::channel();
+        let live = Arc::new(AtomicUsize::new(0));
+        let peak_sessions = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(AtomicBool::new(true));
+        let runner: Runner = {
+            let (peak, release) = (peak_sessions.clone(), release.clone());
+            Arc::new(move |_, _, source, _, cancel, _, _| {
+                let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                started_tx.send(source.clone()).unwrap();
+                while !(cancel.load(Ordering::Relaxed) && release.load(Ordering::Relaxed)) {
+                    std::thread::yield_now();
+                }
+                live.fetch_sub(1, Ordering::SeqCst);
+                Ok(())
+            })
+        };
+        let services = AppServices::with_runner(AppPaths::from_root(root.path()), runner);
+        Fake {
+            services,
+            started,
+            peak_sessions,
+            release,
+            _root: root,
+        }
+    }
+
+    fn stream(url: &str, start_ms: u64) -> AudioSource {
+        AudioSource::StreamUrl {
+            url: url.into(),
+            start_ms,
+        }
+    }
+
+    fn captions(services: &AppServices) -> Vec<String> {
+        services
+            .transcript_entries()
+            .into_iter()
+            .map(|entry| entry.text)
+            .collect()
+    }
+
+    #[test]
+    fn restart_needs_an_active_session_for_the_same_stream() {
+        let fake = fake();
+        assert_eq!(
+            fake.services.restart_session_at("https://v/1", 5_000),
+            Err("no active session for this stream".into())
+        );
+        fake.services.start_session("https://v/1").unwrap();
+        fake.started.recv().unwrap();
+        assert_eq!(
+            fake.services.restart_session_at("https://v/2", 5_000),
+            Err("no active session for this stream".into())
+        );
+        fake.services.shutdown();
+    }
+
+    #[test]
+    fn restart_keeps_captions_before_the_offset_and_reports_it() {
+        let fake = fake();
+        fake.services.start_session("https://v/1").unwrap();
+        assert_eq!(fake.started.recv().unwrap(), stream("https://v/1", 0));
+        {
+            let mut log = fake.services.inner.transcript.lock().unwrap();
+            log.push(1_000, 2_000, "a");
+            log.push(5_000, 6_000, "b");
+            log.push(9_000, 9_500, "c");
+        }
+
+        fake.services
+            .restart_session_at("https://v/1", 5_000)
+            .unwrap();
+        assert_eq!(fake.started.recv().unwrap(), stream("https://v/1", 5_000));
+        assert_eq!(captions(&fake.services), ["a"]);
+        let snapshot = fake.services.snapshot();
+        assert_eq!(snapshot.start_ms, 5_000);
+        assert_eq!(snapshot.stream_url.as_deref(), Some("https://v/1"));
+
+        fake.services.restart_session_at("https://v/1", 0).unwrap();
+        assert_eq!(fake.started.recv().unwrap(), stream("https://v/1", 0));
+        assert_eq!(captions(&fake.services), Vec::<String>::new());
+        fake.services.shutdown();
+    }
+
+    #[test]
+    fn restart_does_not_resurrect_a_stopping_session() {
+        let fake = fake();
+        fake.release.store(false, Ordering::SeqCst);
+        fake.services.start_session("https://v/1").unwrap();
+        fake.started.recv().unwrap();
+        fake.services.stop_session();
+
+        assert_eq!(
+            fake.services.restart_session_at("https://v/1", 5_000),
+            Err("the session is stopping".into())
+        );
+        fake.release.store(true, Ordering::SeqCst);
+        fake.services.shutdown();
+        assert!(fake.started.try_recv().is_err());
+    }
+
+    #[test]
+    fn concurrent_restarts_never_run_two_sessions() {
+        let fake = fake();
+        fake.services.start_session("https://v/1").unwrap();
+        fake.started.recv().unwrap();
+
+        let restarts: Vec<_> = [1_000, 2_000]
+            .map(|from_ms| {
+                let services = fake.services.clone();
+                std::thread::spawn(move || services.restart_session_at("https://v/1", from_ms))
+            })
+            .into();
+        for restart in restarts {
+            restart.join().unwrap().unwrap();
+        }
+
+        let mut offsets: Vec<u64> = (0..2)
+            .map(|_| fake.started.recv().unwrap().start_ms())
+            .collect();
+        offsets.sort_unstable();
+        assert_eq!(offsets, [1_000, 2_000]);
+        assert_eq!(fake.peak_sessions.load(Ordering::SeqCst), 1);
+        fake.services.shutdown();
     }
 }

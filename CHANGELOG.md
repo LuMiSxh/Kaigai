@@ -7,6 +7,8 @@ All notable changes to Kaigai are documented in this file.
 ### Added
 
 - Phone and tablet companion: watch subtitles on iPhone and iPad in any browser, in a subtitle-only view or a Watch mode with the YouTube player synced to subtitles. Pairs by QR code over WebRTC.
+- Watch mode follows VOD seeks: jumping ahead restarts transcription at the new position instead of waiting for it to catch up.
+- "Show subtitles on this Mac" setting to run Kaigai only as a companion server without the desktop subtitle bar.
 
 ## [2.0.0] - 2026-12-19
 

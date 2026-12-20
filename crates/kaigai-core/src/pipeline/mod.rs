@@ -161,8 +161,9 @@ where
         "initializing media pipeline"
     );
     let (active_input, feed) = match source {
-        AudioSource::StreamUrl(stream_url) => {
-            let (media_process, pcm) = MediaProcess::spawn(paths, events, stream_url, settings)?;
+        AudioSource::StreamUrl { url, start_ms } => {
+            let (media_process, pcm) =
+                MediaProcess::spawn(paths, events, url, *start_ms, settings)?;
             (
                 ActiveInput::Media(media_process),
                 SampleFeed::FfmpegPcm(pcm),
@@ -225,6 +226,7 @@ where
         translator,
         stabilizer: Stabilizer::new(settings),
         quality_gate: CaptionQualityGate::new(settings),
+        media_offset_ms: source.start_ms(),
     };
     loop {
         if signals.stop_requested() {
