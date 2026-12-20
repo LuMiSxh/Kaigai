@@ -1,0 +1,14 @@
+[package]
+name = "kaigai-companion"
+description = "LAN companion server that streams Kaigai subtitles to the companion PWA on phones and tablets"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+kaigai-core = { path = "../kaigai-core" }

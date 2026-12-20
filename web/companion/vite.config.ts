@@ -5,7 +5,7 @@ import { defineConfig } from 'vite';
 export default defineConfig({
 	plugins: [
 		sveltekit({
-			adapter: adapter({ fallback: 'index.html' }),
+			adapter: adapter(),
 			// The desktop app serves this build itself; relative asset URLs keep it
 			// working behind `tailscale serve` and other path prefixes.
 			paths: { relative: true },

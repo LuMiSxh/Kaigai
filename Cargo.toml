@@ -2,6 +2,7 @@
 members = [
     "crates/kaigai-core",
     "crates/kaigai-app",
+    "crates/kaigai-companion",
 ]
 resolver = "3"
 

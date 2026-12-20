@@ -6,6 +6,6 @@
 	"compilerOptions": {
 		"strict": true,
 		"skipLibCheck": true,
-		"types": ["youtube"]
+		"types": ["$app/types", "youtube"]
 	}
 }

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { Connection } from '$lib/connection.svelte';
-	import { prefs } from '$lib/prefs.svelte';
+	import type { Connection } from '#lib/connection.svelte.ts';
+	import { prefs } from '#lib/prefs.svelte.ts';
 	import Caption from './Caption.svelte';
 
 	let { conn }: { conn: Connection } = $props();

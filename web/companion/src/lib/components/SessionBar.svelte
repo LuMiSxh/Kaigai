@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { Connection } from '$lib/connection.svelte';
-	import { isActive } from '$lib/protocol';
+	import type { Connection } from '#lib/connection.svelte.ts';
+	import { isActive } from '#lib/protocol.ts';
 
 	let { conn }: { conn: Connection } = $props();
 

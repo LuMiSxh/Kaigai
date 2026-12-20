@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { withOpacity } from '$lib/color';
-	import type { Appearance } from '$lib/protocol';
+	import { withOpacity } from '#lib/color.ts';
+	import type { Appearance } from '#lib/protocol.ts';
 
 	interface Props {
 		appearance: Appearance;

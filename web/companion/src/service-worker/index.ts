@@ -1,13 +1,11 @@
-/// <reference no-default-lib="true"/>
-/// <reference lib="esnext" />
-/// <reference lib="webworker" />
 // Offline shell cache. Only active in secure contexts (HTTPS via
 // `tailscale serve` or localhost); over plain LAN HTTP browsers never install it.
-import { build, files, version } from '$service-worker';
+import { version } from '$app/env';
+import { assets, immutable } from '$app/manifest';
+import { self as sw } from '$app/service-worker';
 
-const sw = self as unknown as ServiceWorkerGlobalScope;
 const CACHE = `kaigai-companion-${version}`;
-const ASSETS = [...build, ...files];
+const ASSETS = [...immutable, ...assets].map(({ path }) => path);
 const SHELL = new URL('./', sw.registration.scope).pathname;
 
 sw.addEventListener('install', (event) => {

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { Connection } from '$lib/connection.svelte';
-	import { prefs } from '$lib/prefs.svelte';
+	import type { Connection } from '#lib/connection.svelte.ts';
+	import { prefs } from '#lib/prefs.svelte.ts';
 
 	let { conn, open = $bindable(false) }: { conn: Connection; open: boolean } = $props();
 

@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { dev } from '$app/environment';
-	import SessionBar from '$lib/components/SessionBar.svelte';
-	import SettingsSheet from '$lib/components/SettingsSheet.svelte';
-	import SubtitleView from '$lib/components/SubtitleView.svelte';
-	import WatchView from '$lib/components/WatchView.svelte';
-	import { Connection } from '$lib/connection.svelte';
-	import { prefs, type Mode } from '$lib/prefs.svelte';
-	import { STATUS_LABEL, isActive } from '$lib/protocol';
-	import { keepScreenAwake } from '$lib/wakelock';
+	import { dev } from '$app/env';
+	import SessionBar from '#lib/components/SessionBar.svelte';
+	import SettingsSheet from '#lib/components/SettingsSheet.svelte';
+	import SubtitleView from '#lib/components/SubtitleView.svelte';
+	import WatchView from '#lib/components/WatchView.svelte';
+	import { Connection } from '#lib/connection.svelte.ts';
+	import { prefs, type Mode } from '#lib/prefs.svelte.ts';
+	import { STATUS_LABEL, isActive } from '#lib/protocol.ts';
+	import { keepScreenAwake } from '#lib/wakelock.ts';
 
 	const conn = new Connection();
 	let settingsOpen = $state(false);

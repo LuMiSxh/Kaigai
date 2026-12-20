@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import type { ArrivedCue, Connection } from '$lib/connection.svelte';
-	import { prefs } from '$lib/prefs.svelte';
-	import { loadYouTubeApi, playerIsLive, youtubeVideoId } from '$lib/youtube';
+	import type { ArrivedCue, Connection } from '#lib/connection.svelte.ts';
+	import { prefs } from '#lib/prefs.svelte.ts';
+	import { loadYouTubeApi, playerIsLive, youtubeVideoId } from '#lib/youtube.ts';
 	import Caption from './Caption.svelte';
 
 	let { conn }: { conn: Connection } = $props();
@@ -153,6 +153,15 @@
 		if (!(document.fullscreenElement ?? doc.webkitFullscreenElement)) filled = false;
 	}
 
+	$effect(() => {
+		// Safari still fires only the prefixed event on some versions.
+		const events = ['fullscreenchange', 'webkitfullscreenchange'];
+		for (const name of events) document.addEventListener(name, onFullscreenChange);
+		return () => {
+			for (const name of events) document.removeEventListener(name, onFullscreenChange);
+		};
+	});
+
 	onDestroy(() => {
 		clearInterval(timer);
 		player?.destroy();
@@ -164,8 +173,6 @@
 	}
 </script>
 
-<svelte:document onfullscreenchange={onFullscreenChange} onwebkitfullscreenchange={onFullscreenChange} />
-
 <section class="watch">
 	{#if !videoId}
 		<div class="placeholder">
@@ -176,7 +183,7 @@
 			{/if}
 		</div>
 	{:else}
-		<div class="frame" class:filled bind:this={frame}>
+		<div class={["frame", { filled }]} bind:this={frame}>
 			<div class="video">
 				<div class="host" bind:this={host}></div>
 				<div class="overlay" style:--scale={prefs.fontScale}>
