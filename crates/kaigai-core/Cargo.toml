@@ -12,6 +12,8 @@ workspace = true
 
 [features]
 benchmark = ["dep:hound"]
+# Constructors that let other crates' tests seed state the pipeline normally produces.
+test-support = []
 
 [build-dependencies]
 sha2 = { workspace = true }

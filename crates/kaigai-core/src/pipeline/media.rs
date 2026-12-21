@@ -19,6 +19,7 @@ use super::PipelineError;
 
 pub struct MediaProcess {
     decoder: Child,
+    is_live: bool,
 }
 
 impl MediaProcess {
@@ -40,7 +41,19 @@ impl MediaProcess {
             .stdout
             .take()
             .ok_or_else(|| PipelineError::Other("ffmpeg stdout pipe was not created".into()))?;
-        Ok((Self { decoder }, pcm))
+        Ok((
+            Self {
+                decoder,
+                is_live: source.is_live,
+            },
+            pcm,
+        ))
+    }
+
+    /// Whether the resolved stream is live, so it cannot be restarted at an offset.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.is_live
     }
 
     pub fn stop(&mut self) {

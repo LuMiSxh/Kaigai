@@ -52,7 +52,7 @@
 				<input type="checkbox" bind:checked={prefs.showPartials} onchange={() => prefs.save()} />
 			</label>
 			<label class="row toggle">
-				<span>Keep screen on<small>{secure ? 'While this page is open' : 'Needs HTTPS (Tailscale)'}</small></span>
+				<span>Keep screen on<small>{secure ? 'While this page is open' : 'Needs HTTPS'}</small></span>
 				<input type="checkbox" bind:checked={prefs.keepAwake} onchange={() => prefs.save()} disabled={!secure} />
 			</label>
 		</section>

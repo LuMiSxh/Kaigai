@@ -7,9 +7,9 @@ export default defineConfig({
 		sveltekit({
 			adapter: adapter(),
 			// The desktop app serves this build itself; relative asset URLs keep it
-			// working behind `tailscale serve` and other path prefixes.
+			// working from any path prefix, such as GitHub Pages.
 			paths: { relative: true },
-			// Registered manually: only secure contexts (HTTPS via Tailscale) can.
+			// Registered manually: only secure contexts (HTTPS, e.g. GitHub Pages) can.
 			serviceWorker: { register: false }
 		})
 	],

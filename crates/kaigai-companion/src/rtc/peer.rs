@@ -27,6 +27,7 @@ use super::{
     mux::{Incoming, LocalIce},
 };
 use crate::{
+    protocol::MAX_MESSAGE_BYTES,
     random::random_hex,
     session::{Channel, ChannelClosed, serve_client, wait_for_stop},
 };
@@ -190,7 +191,7 @@ fn remote_offer(addr: std::net::SocketAddr, remote_ufrag: &str) -> String {
         format!("a=fingerprint:sha-256 {DUMMY_FINGERPRINT}"),
         "a=setup:actpass".to_owned(),
         "a=sctp-port:5000".to_owned(),
-        "a=max-message-size:16384".to_owned(),
+        format!("a=max-message-size:{MAX_MESSAGE_BYTES}"),
         String::new(),
     ]
     .join("\r\n")

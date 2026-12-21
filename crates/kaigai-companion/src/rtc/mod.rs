@@ -56,7 +56,7 @@
 //! a=fingerprint:sha-256 <f>
 //! a=setup:passive
 //! a=sctp-port:5000
-//! a=max-message-size:16384
+//! a=max-message-size:16384   (`protocol::MAX_MESSAGE_BYTES`)
 //! a=candidate:<i> 1 UDP <prio> <host> <p> typ host   (one per entry in h, plus n if present)
 //! a=end-of-candidates
 //! ```

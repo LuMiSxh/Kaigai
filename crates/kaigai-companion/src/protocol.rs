@@ -107,9 +107,12 @@ pub enum ClientMessage {
     Stop,
 }
 
-/// Largest serialized `history` message: a browser's SCTP message size limit
-/// can be small, so the transcript never travels in one message.
-const HISTORY_CHUNK_BYTES: usize = 48 * 1024;
+/// Largest message the data channel carries. The WebRTC peer advertises it as
+/// `a=max-message-size`, and the SCTP stack refuses to send anything larger.
+pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+/// Largest serialized `history` message: the transcript never travels in one
+/// message, and a chunk stays below [`MAX_MESSAGE_BYTES`].
+const HISTORY_CHUNK_BYTES: usize = MAX_MESSAGE_BYTES * 3 / 4;
 /// Serialized size of a `history` message without any cue.
 const HISTORY_ENVELOPE_BYTES: usize = r#"{"type":"history","cues":[]}"#.len();
 
@@ -129,7 +132,7 @@ pub fn hello(snapshot: &AppSnapshot) -> ServerMessage {
 }
 
 /// Splits the transcript into `history` messages in chronological order, each
-/// at most 48 KiB serialized (a single cue larger than that travels alone).
+/// at most [`HISTORY_CHUNK_BYTES`] serialized (a single cue larger than that travels alone).
 #[must_use]
 pub fn history_messages(history: &[TranscriptEntry]) -> Vec<ServerMessage> {
     let mut messages = Vec::new();
@@ -405,10 +408,10 @@ mod tests {
     fn large_history_is_split_in_order_below_the_limit() {
         let entries: Vec<_> = (0..400).map(|i| entry(i, "あ".repeat(100))).collect();
         let messages = history_messages(&entries);
-        assert_eq!(messages.len(), 3);
+        assert_eq!(messages.len(), 12);
         let mut joined = Vec::new();
         for message in &messages {
-            assert!(json(message).len() <= 48 * 1024);
+            assert!(json(message).len() <= HISTORY_CHUNK_BYTES);
             let ServerMessage::History { cues } = message else {
                 panic!("expected history");
             };

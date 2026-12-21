@@ -29,5 +29,6 @@ webrtc = { version = "0.17.1", features = ["pem"] }
 
 [dev-dependencies]
 futures-util.workspace = true
+kaigai-core = { path = "../kaigai-core", features = ["test-support"] }
 tempfile.workspace = true
 tokio-tungstenite = "0.30.0"

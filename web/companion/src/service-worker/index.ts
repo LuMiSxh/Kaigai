@@ -1,5 +1,5 @@
-// Offline shell cache. Only active in secure contexts (HTTPS via
-// `tailscale serve` or localhost); over plain LAN HTTP browsers never install it.
+// Offline shell cache. Only active in secure contexts (GitHub Pages over
+// HTTPS, or localhost); over plain LAN HTTP browsers never install it.
 import { version } from '$app/env';
 import { assets, immutable } from '$app/manifest';
 import { self as sw } from '$app/service-worker';

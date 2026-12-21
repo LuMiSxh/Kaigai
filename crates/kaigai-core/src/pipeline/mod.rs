@@ -134,6 +134,14 @@ enum SampleFeed {
     LiveSamples(Receiver<Vec<f32>>),
 }
 
+/// What a running pipeline tells its owner about the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionUpdate {
+    Status(SessionStatus),
+    /// The source resolved to a live stream.
+    LiveSource,
+}
+
 /// Run a live capture + inference session until `cancel` is set or the stream ends.
 ///
 /// # Errors
@@ -149,11 +157,15 @@ pub fn run<F>(
     settings: &AppSettings,
     cancel: Arc<AtomicBool>,
     transcript: &Mutex<TranscriptLog>,
-    mut on_status: F,
+    mut on_update: F,
 ) -> Result<(), PipelineError>
 where
-    F: FnMut(SessionStatus) + Send + Sync + Clone + 'static,
+    F: FnMut(SessionUpdate) + Send + Sync + Clone + 'static,
 {
+    let mut on_status = {
+        let mut update = on_update.clone();
+        move |status| update(SessionUpdate::Status(status))
+    };
     tracing::debug!(
         chunk_mode = %settings.chunk_mode,
         model_configured = !settings.model_path.trim().is_empty(),
@@ -164,6 +176,9 @@ where
         AudioSource::StreamUrl { url, start_ms } => {
             let (media_process, pcm) =
                 MediaProcess::spawn(paths, events, url, *start_ms, settings)?;
+            if media_process.is_live() {
+                on_update(SessionUpdate::LiveSource);
+            }
             (
                 ActiveInput::Media(media_process),
                 SampleFeed::FfmpegPcm(pcm),

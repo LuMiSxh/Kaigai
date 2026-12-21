@@ -23,10 +23,11 @@ web-build:
     pnpm --dir web/companion install --frozen-lockfile
     pnpm --dir web/companion build
 
-# Type-check the companion PWA.
+# Type-check and test the companion PWA.
 [group('Checks')]
 check-web:
     pnpm --dir web/companion check
+    pnpm --dir web/companion test
 
 # Format Rust and Python sources.
 [group('Checks')]
@@ -34,9 +35,9 @@ fmt:
     cargo fmt --all
     {{ uv }} ruff format scripts
 
-# Run every check CI runs on the Rust workspace and the tooling scripts.
+# Run every check CI runs on the Rust workspace, the PWA and the tooling scripts.
 [group('Checks')]
-check: check-rust check-scripts
+check: check-rust check-web check-scripts
 
 # Check Rust formatting, lints, tests and unused dependencies.
 [group('Checks')]

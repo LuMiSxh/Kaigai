@@ -77,7 +77,7 @@ To pair a device:
 
 For an app-like view, use **Add to Home Screen** from Safari's **Share** menu. iOS keeps home-screen app storage separate from Safari, so scan the QR code again after adding the app.
 
-The QR code screen also shows a direct `http://<mac-ip>:7317` link. The desktop app serves that page itself. It is not HTTPS, so it has no offline cache or wake lock.
+The QR code screen also shows a direct `http://<mac-ip>:7317` link. The desktop app serves that page itself. It is not HTTPS, so it has no offline cache or wake lock. It is also unencrypted: the pairing token travels in clear text, so anyone on the same network who can sniff the traffic can control sessions until you make a new pairing code. Prefer the QR code and the WebRTC path.
 
 The companion uses TCP `7317` for the local web page and WebSocket, and UDP `7318` for WebRTC. macOS may ask whether Kaigai can accept incoming connections. Allow it so the phone can connect.
 
@@ -85,9 +85,7 @@ The PWA lives in `web/companion` (SvelteKit, pnpm). The server lives in `crates/
 
 - `just web-dev`: PWA dev server; proxies `/ws` to a running app.
 - `just web-build`: builds the PWA that the desktop app serves.
-- `just check-web`: type-checks the PWA.
-- `pnpm --dir web/companion test`: runs the PWA tests.
-- `cargo run -p kaigai-companion --example serve`: runs the companion server headless.
+- `just check-web`: type-checks and tests the PWA.- `cargo run -p kaigai-companion --example serve`: runs the companion server headless.
 
 ## Development
 
@@ -101,12 +99,12 @@ just run
 
 | Command | Purpose |
 | --- | --- |
-| `just check` | Run Rust fmt, clippy, nextest, machete, and Python ruff, actionlint, pytest |
+| `just check` | Run Rust fmt, clippy, nextest, machete, the PWA check and tests, and Python ruff, actionlint, pytest |
 | `just test` | Run workspace tests with `cargo-nextest` |
 | `just run` | Build and launch the native GPUI app |
 | `just web-build` | Build the companion PWA that the desktop app serves |
 | `just web-dev` | Run the companion PWA dev server |
-| `just check-web` | Type-check the companion PWA |
+| `just check-web` | Type-check and test the companion PWA |
 | `just package` | Build platform installers with `cargo-packager` |
 | `just icons` | Regenerate app icons from `crates/kaigai-app/assets/` |
 

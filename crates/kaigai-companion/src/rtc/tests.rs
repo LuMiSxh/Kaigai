@@ -44,12 +44,20 @@ fn start_server(root: &std::path::Path) -> CompanionServer {
 }
 
 fn start_tuned_server(root: &std::path::Path, tuning: RtcTuning) -> CompanionServer {
+    start_server_with(AppServices::new(AppPaths::from_root(root)), root, tuning)
+}
+
+fn start_server_with(
+    services: AppServices,
+    root: &std::path::Path,
+    tuning: RtcTuning,
+) -> CompanionServer {
     let config = CompanionConfig {
         token: TOKEN.into(),
         ..CompanionConfig::load(root).unwrap()
     };
     CompanionServer::start_tuned(
-        AppServices::new(AppPaths::from_root(root)),
+        services,
         &config,
         SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -180,6 +188,34 @@ async fn correct_hmac_receives_hello() {
     assert_eq!(hello["type"], "hello");
     assert_eq!(hello["protocol"], 1);
     assert_eq!(hello["history"], serde_json::json!([]));
+    browser.connection.close().await.unwrap();
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transcript_far_over_one_message_arrives_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let captions: Vec<_> = (0..200_u64)
+        .map(|i| (i * 1_000, i * 1_000 + 500, "あ".repeat(100)))
+        .collect();
+    let services = AppServices::with_captions(AppPaths::from_root(dir.path()), &captions);
+    let server = start_server_with(services, dir.path(), RtcTuning::default());
+    let mut browser = Browser::connect(&payload_of(&server), BROWSER_A).await;
+    browser.answer_challenge(TOKEN).await;
+    assert_eq!(browser.next().await["type"], "hello");
+    let mut starts = Vec::new();
+    while starts.len() < captions.len() {
+        let history = browser.next().await;
+        assert_eq!(history["type"], "history");
+        starts.extend(
+            history["cues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cue| cue["startMs"].as_u64().unwrap()),
+        );
+    }
+    assert_eq!(starts, (0..200).map(|i| i * 1_000).collect::<Vec<u64>>());
     browser.connection.close().await.unwrap();
     server.shutdown().await;
 }

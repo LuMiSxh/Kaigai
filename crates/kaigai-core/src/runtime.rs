@@ -16,7 +16,7 @@ use crate::{
     events::{AppEvent, SessionStatus},
     models::{self, ModelInfo},
     paths::AppPaths,
-    pipeline::{self, AudioSource, PipelineError, translator},
+    pipeline::{self, AudioSource, PipelineError, SessionUpdate, translator},
     settings::{self, AppSettings},
     tools::{self, Tool, ToolStatus},
     transcript::{TranscriptEntry, TranscriptLog},
@@ -35,7 +35,7 @@ enum Start {
     Resume { superseded: u64, from_ms: u64 },
 }
 
-type StatusReporter = Arc<dyn Fn(SessionStatus) + Send + Sync>;
+type StatusReporter = Arc<dyn Fn(SessionUpdate) + Send + Sync>;
 
 /// Runs one session to its end; the pipeline in production, a fake in tests.
 type Runner = Arc<
@@ -68,8 +68,8 @@ fn run_pipeline(
         settings,
         cancel,
         transcript,
-        move |status| {
-            report(status);
+        move |update| {
+            report(update);
         },
     )
 }
@@ -88,6 +88,8 @@ struct SessionState {
     generation: u64,
     stream_url: Option<String>,
     start_ms: u64,
+    /// The source resolved to a live stream; unknown until it resolves.
+    live: bool,
     cancel: Option<Arc<AtomicBool>>,
     worker: Option<JoinHandle<()>>,
 }
@@ -99,6 +101,7 @@ impl Default for SessionState {
             generation: 0,
             stream_url: None,
             start_ms: 0,
+            live: false,
             cancel: None,
             worker: None,
         }
@@ -129,6 +132,25 @@ impl AppServices {
     #[must_use]
     pub fn new(paths: AppPaths) -> Self {
         Self::with_runner(paths, Arc::new(run_pipeline))
+    }
+
+    /// Services whose transcript already holds `captions` as
+    /// `(start_ms, end_ms, text)`.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_captions(paths: AppPaths, captions: &[(u64, u64, String)]) -> Self {
+        let services = Self::new(paths);
+        {
+            let mut log = services
+                .inner
+                .transcript
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (start_ms, end_ms, text) in captions {
+                log.push(*start_ms, *end_ms, text.as_str());
+            }
+        }
+        services
     }
 
     fn with_runner(paths: AppPaths, runner: Runner) -> Self {
@@ -227,7 +249,8 @@ impl AppServices {
     ///
     /// # Errors
     /// Returns an error if the URL is blank, no session for that stream is
-    /// active, the session is stopping, or the new session cannot start.
+    /// active, the session is stopping, the stream is live and `from_ms` is
+    /// not 0 (the session keeps running), or the new session cannot start.
     pub fn restart_session_at(&self, stream_url: &str, from_ms: u64) -> Result<(), String> {
         let stream_url = stream_url.trim().to_owned();
         if stream_url.is_empty() {
@@ -238,7 +261,7 @@ impl AppServices {
             .restart
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (superseded, worker) = self.supersede_session(&stream_url)?;
+        let (superseded, worker) = self.supersede_session(&stream_url, from_ms)?;
         // Joined before the new session exists, so the old one cannot push
         // captions or emit events into it.
         let _ = worker.join();
@@ -258,13 +281,21 @@ impl AppServices {
     /// teardown no longer touches the shared state, which keeps describing the
     /// old session until the new one starts. Returns the generation the
     /// session was detached at, and its worker.
-    fn supersede_session(&self, stream_url: &str) -> Result<(u64, JoinHandle<()>), String> {
+    fn supersede_session(
+        &self,
+        stream_url: &str,
+        from_ms: u64,
+    ) -> Result<(u64, JoinHandle<()>), String> {
         let mut session = self.lock_session();
         if session.status == SessionStatus::Stopping {
             return Err("the session is stopping".into());
         }
         if !session.status.is_active() || session.stream_url.as_deref() != Some(stream_url) {
             return Err("no active session for this stream".into());
+        }
+        // Checked before cancelling: a refused seek leaves the session running.
+        if from_ms > 0 && session.live {
+            return Err("a live stream cannot be transcribed from an offset".into());
         }
         let (Some(cancel), Some(worker)) = (session.cancel.take(), session.worker.take()) else {
             return Err("the session is still starting".into());
@@ -326,6 +357,7 @@ impl AppServices {
                 AudioSource::SystemAudio => None,
             };
             session.start_ms = source.start_ms();
+            session.live = false;
             session.cancel = Some(cancel.clone());
             session.generation
         };
@@ -356,7 +388,7 @@ impl AppServices {
                 &settings,
                 cancel.clone(),
                 &transcript,
-                Arc::new(move |status| status_services.set_session_status(generation, status)),
+                Arc::new(move |update| status_services.apply_update(generation, update)),
             );
             services.finish_session(generation, &cancel, result);
         });
@@ -646,11 +678,18 @@ impl AppServices {
         self.update_settings(fresh)
     }
 
-    fn set_session_status(&self, generation: u64, status: SessionStatus) {
+    fn apply_update(&self, generation: u64, update: SessionUpdate) {
         let mut session = self.lock_session();
         if session.generation != generation {
             return;
         }
+        let status = match update {
+            SessionUpdate::Status(status) => status,
+            SessionUpdate::LiveSource => {
+                session.live = true;
+                return;
+            }
+        };
         session.status = status;
         drop(session);
         let _ = self.inner.events.send(AppEvent::SessionState(status));
@@ -807,7 +846,10 @@ mod tests {
         let release = Arc::new(AtomicBool::new(true));
         let runner: Runner = {
             let (peak, release) = (peak_sessions.clone(), release.clone());
-            Arc::new(move |_, _, source, _, cancel, _, _| {
+            Arc::new(move |_, _, source, _, cancel, _, report| {
+                if matches!(source, AudioSource::StreamUrl { url, .. } if url.contains("live")) {
+                    report(SessionUpdate::LiveSource);
+                }
                 let now = live.fetch_add(1, Ordering::SeqCst) + 1;
                 peak.fetch_max(now, Ordering::SeqCst);
                 started_tx.send(source.clone()).unwrap();
@@ -883,6 +925,26 @@ mod tests {
         fake.services.restart_session_at("https://v/1", 0).unwrap();
         assert_eq!(fake.started.recv().unwrap(), stream("https://v/1", 0));
         assert_eq!(captions(&fake.services), Vec::<String>::new());
+        fake.services.shutdown();
+    }
+
+    #[test]
+    fn seeking_a_live_stream_is_refused_and_leaves_it_running() {
+        let fake = fake();
+        fake.services.start_session("https://v/live").unwrap();
+        fake.started.recv().unwrap();
+
+        assert_eq!(
+            fake.services.restart_session_at("https://v/live", 5_000),
+            Err("a live stream cannot be transcribed from an offset".into())
+        );
+        assert!(fake.started.try_recv().is_err());
+        assert!(fake.services.snapshot().session_status.is_active());
+        assert_eq!(fake.services.snapshot().start_ms, 0);
+        fake.services
+            .restart_session_at("https://v/live", 0)
+            .unwrap();
+        assert_eq!(fake.started.recv().unwrap(), stream("https://v/live", 0));
         fake.services.shutdown();
     }
 
